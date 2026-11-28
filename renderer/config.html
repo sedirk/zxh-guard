@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -6,110 +6,385 @@
 <title>智小航 · 配置</title>
 <style>
   :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; min-width: 0; }
   body {
     margin: 0;
-    padding: calc(var(--pi-plugin-titlebar-height, 0px) + 18px) 22px 22px;
+    padding: calc(var(--pi-plugin-titlebar-height, 0px) + 16px) 20px 24px;
     font: 13px/1.55 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-    background: #1b1b1d; color: #e6e6e8;
+    background: #1b1b1d;
+    color: #e6e6e8;
+    overflow-x: hidden;
   }
   h1 { font-size: 15px; margin: 0 0 2px; font-weight: 600; }
-  .sub { color: #8f8f96; font-size: 12px; margin-bottom: 16px; }
-  /* 每个分区是一张卡片：标题独占整行，卡片内部自己两列；窄屏自动单列。 */
-  .grid { display: grid; grid-template-columns: 1fr; gap: 14px; }
+  .sub { color: #8f8f96; font-size: 12px; margin-bottom: 16px; word-break: break-word; }
+  .grid { display: grid; grid-template-columns: 1fr; gap: 14px; width: 100%; }
   .group {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 12px 18px;
-    border: 1px solid #2c2c31; border-radius: 10px;
-    padding: 14px 16px 16px; background: #1e1e21;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 18px;
+    border: 1px solid #2c2c31;
+    border-radius: 10px;
+    padding: 14px 16px 16px;
+    background: #1e1e21;
+    width: 100%;
   }
-  .group > .section {
-    grid-column: 1 / -1; margin: 0; font-size: 12px; font-weight: 600;
-    color: #9c9ca6; letter-spacing: .02em;
+  .group.highlight {
+    border-color: #3b5998;
+    background: #1c202a;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
   }
-  @media (max-width: 760px) { .group { grid-template-columns: 1fr; } }
-  .field { display: flex; flex-direction: column; gap: 5px; }
+  .group.highlight-auth {
+    border-color: #2b5240;
+    background: #19231f;
+  }
+  .section-header {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 4px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  .section {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: #e2e2e8;
+    letter-spacing: .02em;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .badge {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: normal;
+  }
+  .badge.ok { background: rgba(58, 167, 109, 0.2); color: #6bd48a; border: 1px solid rgba(58, 167, 109, 0.4); }
+  .badge.warn { background: rgba(234, 179, 8, 0.2); color: #eab308; border: 1px solid rgba(234, 179, 8, 0.4); }
+  .badge.err { background: rgba(239, 68, 68, 0.2); color: #ff8a80; border: 1px solid rgba(239, 68, 68, 0.4); }
+  .badge.info { background: rgba(76, 125, 255, 0.2); color: #8cb0ff; border: 1px solid rgba(76, 125, 255, 0.4); }
+
+  @media (max-width: 760px) {
+    .group { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 520px) {
+    body { padding: calc(var(--pi-plugin-titlebar-height, 0px) + 12px) 12px 16px; }
+    .group { padding: 12px 12px 14px; gap: 10px; }
+  }
+
+  .field { display: flex; flex-direction: column; gap: 5px; width: 100%; }
   .field.wide { grid-column: 1 / -1; }
+  label { font-size: 12px; color: #a9a9b0; word-break: break-word; }
   select, input[type="text"], input[type="password"], input[type="number"] {
-    background: #232326; border: 1px solid #35353a; border-radius: 7px;
-    color: #e6e6e8; padding: 7px 9px; font: inherit; outline: none;
+    background: #232326;
+    border: 1px solid #35353a;
+    border-radius: 7px;
+    color: #e6e6e8;
+    padding: 7px 9px;
+    font: inherit;
+    outline: none;
+    width: 100%;
+    max-width: 100%;
   }
   select:focus, input:focus { border-color: #4c7dff; }
-  .hint { font-size: 11px; color: #7c7c84; }
-  .actions { display: flex; gap: 8px; align-items: center; margin-top: 18px; flex-wrap: wrap; }
+  .hint { font-size: 11px; color: #7c7c84; word-break: break-word; line-height: 1.5; }
+  .actions { display: flex; gap: 8px; align-items: center; margin-top: 18px; flex-wrap: wrap; width: 100%; }
+  .btn-group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; width: 100%; }
   button {
-    border: 1px solid #35353a; background: #26262a; color: #e6e6e8;
-    border-radius: 7px; padding: 7px 14px; font: inherit; cursor: pointer;
+    border: 1px solid #35353a;
+    background: #26262a;
+    color: #e6e6e8;
+    border-radius: 7px;
+    padding: 7px 13px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background .15s, border-color .15s, color .15s;
+    text-align: center;
   }
+  button:hover { background: #303036; border-color: #484852; }
   button.primary { background: #2f6bff; border-color: #2f6bff; color: #fff; font-weight: 600; }
+  button.primary:hover { background: #2458db; }
+  button.success { background: #2d8a55; border-color: #2d8a55; color: #fff; font-weight: 600; }
+  button.success:hover { background: #257548; }
+  button.ghost {
+    background: transparent;
+    border: 1px solid rgba(140, 140, 155, .38);
+    color: inherit;
+    padding: 4px 9px;
+    font-size: 11px;
+  }
+  button.ghost:hover { background: rgba(255, 255, 255, .07); border-color: rgba(180, 180, 195, .6); }
+  button.copied {
+    border-color: rgba(58, 167, 109, 0.75) !important;
+    background: rgba(58, 167, 109, 0.18) !important;
+    color: #6bd48a !important;
+  }
   button:disabled { opacity: .5; cursor: default; }
-  .status { margin-top: 14px; font-size: 12px; white-space: pre-wrap; }
+
+  .bar { height: 7px; background: #2a2a2f; border-radius: 4px; overflow: hidden; margin: 6px 0 3px; width: 100%; }
+  .bar > i { display: block; height: 100%; width: 0; background: #2f6bff; transition: width .28s ease; }
+  .bar.done > i { background: #3aa76d; }
+  .bar.fail > i { background: #c9483d; }
+
+  .callout {
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    line-height: 1.62;
+  }
+  .callout.info {
+    background: rgba(76, 125, 255, 0.08);
+    border: 1px solid rgba(76, 125, 255, 0.25);
+    color: #cbd5e1;
+  }
+  .callout.warn {
+    background: rgba(234, 179, 8, 0.1);
+    border: 1px solid rgba(234, 179, 8, 0.35);
+    color: #fde68a;
+  }
+  .endpoint-box {
+    margin: 6px 0;
+    padding: 9px 11px;
+    background: rgba(0, 0, 0, 0.32);
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    font-family: Consolas, "Cascadia Mono", monospace;
+    line-height: 1.75;
+  }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .copy-model-btn { padding: 3px 9px; font-size: 11px; border-radius: 6px; }
+  .models-drawer {
+    margin-top: 8px;
+    padding: 9px 10px;
+    background: rgba(0, 0, 0, 0.26);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 7px;
+    display: none;
+  }
+  .models-drawer.open { display: block; }
+
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+  .metric {
+    background: rgba(0, 0, 0, 0.24);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 7px;
+    padding: 7px 9px;
+  }
+  .metric .k { font-size: 11px; color: #8c8c96; }
+  .metric .v { font-size: 14px; font-weight: 600; color: #e6e6e8; margin-top: 1px; }
+
+  .req-list {
+    max-height: 175px;
+    overflow-y: auto;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 7px;
+    background: rgba(0, 0, 0, 0.22);
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 11px;
+  }
+  .req-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 9px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    flex-wrap: wrap;
+  }
+  .req-row:last-child { border-bottom: none; }
+
+  .status { margin-top: 14px; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
   .status.ok { color: #6bd48a; }
   .status.err { color: #ff8a80; }
-  .path { margin-top: 16px; padding-top: 12px; border-top: 1px solid #2c2c31; font-size: 11px; color: #7c7c84; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .path {
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid #2c2c31;
+    font-size: 11px;
+    color: #7c7c84;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+    word-break: break-word;
+  }
   code { background: #232326; padding: 2px 6px; border-radius: 4px; color: #b9b9c0; word-break: break-all; }
+  @media (max-width: 480px) {
+    .actions button, .btn-group button { flex: 1 1 calc(50% - 6px); }
+    button.primary-full { flex: 1 1 100% !important; }
+  }
 </style>
 </head>
 <body>
   <h1>南航智小航 · 配置</h1>
-  <div class="sub">保存后网关会按新配置重启。空白的密码 / API Key 表示保持原值不变。</div>
+  <div class="sub">将南航智小航（token.nuaa.edu.cn）安全桥接到 PI-Desktop：无视系统代理、校外按需拉起私有隧道、28 RPM 排队防限流。新手请按顺序确认第 1、2、3 步。</div>
 
   <form id="form" class="grid" autocomplete="off">
-    <section class="group">
-      <h3 class="section">账号与凭据</h3>
+
+    <!-- 1. 校园隧道引擎管理 -->
+    <section class="group highlight">
+      <div class="section-header">
+        <h3 class="section">1. 校园隧道运行时 (zju-connect)</h3>
+        <span id="rtBadge" class="badge info">检测中…</span>
+      </div>
+
+      <div class="field wide">
+        <div id="runtimeStatusSummary" style="font-size: 12px; color: #cfcfd6;">正在检测隧道引擎与运行状态…</div>
+        <span class="hint" id="enginePathHint"></span>
+        <span class="hint" id="proxyHint"></span>
+        <div id="tunWarnBox" class="callout warn" style="display: none; margin-top: 4px;"></div>
+      </div>
+
+      <div class="field wide">
+        <label>引擎操作与隧道控制</label>
+        <div class="btn-group">
+          <button id="installEngineBtn" type="button" class="primary primary-full">下载官方引擎 v1.3.1 (约 6 MB)</button>
+          <button id="testTunnelBtn" type="button">按需连接/重连隧道</button>
+          <button id="stopTunnelBtn" type="button">关闭隧道</button>
+          <button id="cleanupEngineBtn" type="button" class="ghost">清理持久化引擎</button>
+          <button id="refreshRuntimeBtn" type="button" class="ghost">刷新状态</button>
+        </div>
+        <div class="bar" id="engineBar"><i id="engineBarFill"></i></div>
+        <div class="hint" id="engineProgress"></div>
+      </div>
+    </section>
+
+    <!-- 2. 南航门户与智小航凭据 -->
+    <section class="group highlight highlight-auth">
+      <div class="section-header">
+        <h3 class="section">2. 南航门户与智小航凭据</h3>
+        <span id="authBadge" class="badge warn">检测中…</span>
+      </div>
+
+      <div class="field wide">
+        <div id="authStatusText" style="font-size: 12px; color: #cfcfd6;">正在检查凭据与校园网状态…</div>
+        <span class="hint" id="authDetailText">校园网/官方 EasyConnect 内只需填写智小航 API Key 即可直连；校外环境下填写学号与校园网密码后，网关会在请求时自动拉起私有隧道。空白密码/Key 表示保持原值不修改。</span>
+      </div>
+
       <div class="field">
-        <label for="studentId">学号</label>
+        <label for="studentId">学号 / 教工号（校外隧道用）</label>
         <input id="studentId" type="text" placeholder="例如 2023000000">
       </div>
       <div class="field">
-        <label for="password">校园网密码</label>
-        <input id="password" type="password" placeholder="留空则不修改">
+        <label for="password">校园网密码（统一身份认证）</label>
+        <input id="password" type="password" placeholder="留空则保持原值不变">
         <span class="hint" id="passwordHint"></span>
       </div>
       <div class="field wide">
-        <label for="apiKey">智小航 API Key</label>
-        <input id="apiKey" type="password" placeholder="留空则不修改">
+        <label for="apiKey">智小航 API Key（必填）</label>
+        <input id="apiKey" type="password" placeholder="留空则保持原值不变">
         <span class="hint" id="apiKeyHint"></span>
+      </div>
+
+      <div class="field wide">
+        <div class="btn-group">
+          <button id="saveAuthBtn" type="button" class="success primary-full">保存凭据并重启网关</button>
+          <button id="probeBtn" type="button" class="ghost">探测校园网与连通性</button>
+        </div>
       </div>
     </section>
 
+    <!-- 3. 在模型面板中添加使用（三步走） -->
+    <section class="group highlight">
+      <div class="section-header">
+        <h3 class="section">3. 在模型面板中添加使用</h3>
+        <span class="badge ok">3 步完成</span>
+      </div>
+
+      <div class="field wide" style="line-height: 1.62; font-size: 12px; color: #cfcfd6;">
+        <div style="margin-bottom: 8px;">
+          <span style="color: #60a5fa; font-weight: 600;">步骤 ①</span>：打开 PI-Desktop「设置 → 模型」，点击「添加服务 / 自定义端点」。
+        </div>
+        <div style="margin-bottom: 8px;">
+          <span style="color: #60a5fa; font-weight: 600;">步骤 ②</span>：接口格式可选 <b>OpenAI Responses</b> 或 <b>Chat Completions</b>（双协议兼容），填入下方本地端点后点击右侧<b>「获取列表」</b>，从左侧发现列表勾选模型并点击<b>「保存服务」</b>：
+          <div class="endpoint-box">
+            API 端点：<span id="endpointPreview" style="color: #4ade80;">http://127.0.0.1:41900/v1</span>
+            <button id="copyEndpointBtn" type="button" class="ghost" style="padding: 2px 8px; margin-left: 8px; font-size: 11px;">复制端点</button>
+            <button id="copyProviderGuideBtn" type="button" class="ghost" style="padding: 2px 8px; margin-left: 4px; font-size: 11px;">复制完整说明</button><br>
+            API 密钥：<span style="color: #94a3b8;">留空即可（或填任意字符如 sk-local，真实 Key 由本地网关代注入）</span>
+          </div>
+          <div class="callout info" style="margin-top: 6px;">
+            💡 <b>上下文与守护说明</b>：智小航主力模型（DeepSeek V4、GLM-5.3、Kimi K3、MiniMax M3 等）支持 <b>128K–1M</b> 上下文，可在「设置 → 模型 → 高级」按需调大上下文窗口与推理档位。<br>
+            网关内置 <b>28 RPM</b> 滑动窗口排队、429 冷却重试、空流重试与隧道断流自愈，无需担心并发请求触发上游限流。
+          </div>
+        </div>
+        <div>
+          <span style="color: #60a5fa; font-weight: 600;">步骤 ③</span>：同步列表后即可直接选用，或点击下方按钮一键复制常用模型 ID：
+          <div class="chips" id="presetModelChips">
+            <button type="button" class="ghost copy-model-btn" data-model="deepseek-v4-pro-0813">📋 deepseek-v4-pro-0813</button>
+            <button type="button" class="ghost copy-model-btn" data-model="deepseek-v4.1-flash">📋 deepseek-v4.1-flash</button>
+            <button type="button" class="ghost copy-model-btn" data-model="glm-5.3">📋 glm-5.3</button>
+            <button type="button" class="ghost copy-model-btn" data-model="kimi-k3">📋 kimi-k3</button>
+            <button type="button" class="ghost copy-model-btn" data-model="kimi-k2.7-code">📋 kimi-k2.7-code</button>
+            <button type="button" class="ghost copy-model-btn" data-model="minimax-m3">📋 minimax-m3</button>
+          </div>
+          <div class="btn-group" style="margin-top: 8px;">
+            <button id="fetchModelsBtn" type="button" class="ghost">列出当前上游全部可用模型</button>
+          </div>
+          <div id="modelsDrawer" class="models-drawer">
+            <div class="hint" id="modelsDrawerMeta" style="margin-bottom: 6px;"></div>
+            <div class="chips" id="liveModelChips"></div>
+          </div>
+          <span class="hint" style="margin-top: 4px; display: block;">提示：所有复制按钮均走原生系统通道，点击即写入剪贴板（无需授予剪贴板权限）。</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. 服务与限流设置 -->
     <section class="group">
-      <h3 class="section">服务与端点</h3>
+      <div class="section-header">
+        <h3 class="section">4. 服务与限流设置</h3>
+      </div>
       <div class="field wide">
-        <label for="baseUrl">接口地址</label>
+        <label for="baseUrl">智小航上游接口地址</label>
         <input id="baseUrl" type="text" placeholder="https://token.nuaa.edu.cn/v1">
       </div>
       <div class="field">
-        <label for="gatewayPort">网关端口</label>
+        <label for="gatewayPort">本地网关监听端口</label>
         <input id="gatewayPort" type="number" min="1024" max="65535">
-        <span class="hint">PI-Desktop 里填 http://127.0.0.1:端口/v1</span>
+        <span class="hint">端口被占用时会自动顺延 +1～+4 并在上方步骤 ② 实时反映</span>
       </div>
       <div class="field">
-        <label for="rpm">限流（每分钟请求数）</label>
+        <label for="rpm">限流（每分钟请求数 RPM）</label>
         <input id="rpm" type="number" min="1" max="10000">
-        <span class="hint">28 RPM 滑动窗口；超出会排队而不是直接拒绝</span>
+        <span class="hint">默认 28 RPM 滑动窗口排队，超速自动平滑等待</span>
       </div>
     </section>
 
+    <!-- 5. 校园网隧道高级设置 -->
     <section class="group">
-      <h3 class="section">校园网隧道</h3>
+      <div class="section-header">
+        <h3 class="section">5. 私有隧道高级参数</h3>
+      </div>
       <div class="field wide">
-        <label for="tunnelEnabled">按需启动私有隧道</label>
+        <label for="tunnelEnabled">校外按需启动私有隧道</label>
         <select id="tunnelEnabled">
-          <option value="true">开启（校外自动启动 VPN）</option>
-          <option value="false">关闭（只在校园网内直连）</option>
+          <option value="true">开启（探测到不在校园网时自动拉起 VPN 隧道）</option>
+          <option value="false">关闭（仅校园网 / 官方 EasyConnect 直连）</option>
         </select>
-        <span class="hint">关闭后网关只走直连；校外会直接报错而不是等待隧道</span>
+        <span class="hint">默认按需启动、闲置自动关闭，不接管系统全局代理</span>
       </div>
       <div class="field">
-        <label for="httpBind">隧道 HTTP 代理</label>
+        <label for="httpBind">隧道 HTTP 代理绑定</label>
         <input id="httpBind" type="text" placeholder="127.0.0.1:11081">
       </div>
       <div class="field">
-        <label for="socksBind">隧道 SOCKS5 代理</label>
+        <label for="socksBind">隧道 SOCKS5 代理绑定</label>
         <input id="socksBind" type="text" placeholder="127.0.0.1:11080">
       </div>
       <div class="field wide">
-        <label for="proxyDomains">隧道强制代理的域名（逗号分隔，留空=仅接口地址的主机）</label>
+        <label for="proxyDomains">隧道强制代理域名（逗号分隔，留空=仅接口域名）</label>
         <input id="proxyDomains" type="text" placeholder="token.nuaa.edu.cn">
       </div>
       <div class="field">
@@ -121,10 +396,36 @@
         <input id="startSeconds" type="number" min="3" max="180">
       </div>
     </section>
+
+    <!-- 6. 实时诊断与请求观测 -->
+    <section class="group">
+      <div class="section-header">
+        <h3 class="section">6. 实时诊断与最近请求观测</h3>
+        <button id="refreshDiagBtn" type="button" class="ghost">刷新观测</button>
+      </div>
+      <div class="field wide">
+        <div class="metrics">
+          <div class="metric"><div class="k">累计请求</div><div class="v" id="mRequests">0</div></div>
+          <div class="metric"><div class="k">当前路由</div><div class="v" id="mRoute" style="font-size:12px;">未判定</div></div>
+          <div class="metric"><div class="k">429 重试</div><div class="v" id="mRetry429">0</div></div>
+          <div class="metric"><div class="k">空流重试</div><div class="v" id="mEmptyRetry">0</div></div>
+          <div class="metric"><div class="k">隧道自愈</div><div class="v" id="mSelfHeal">0</div></div>
+          <div class="metric"><div class="k">拦截净化</div><div class="v" id="mSanitized">0</div></div>
+        </div>
+        <span class="hint" id="diagNicLine" style="margin-top: 4px;"></span>
+      </div>
+      <div class="field wide">
+        <label>最近转发记录（最新在前）</label>
+        <div class="req-list" id="recentReqList">
+          <div class="req-row"><span class="hint">暂无请求记录</span></div>
+        </div>
+      </div>
+    </section>
+
   </form>
 
   <div class="actions">
-    <button class="primary" id="save" type="button">保存并重启网关</button>
+    <button class="primary" id="save" type="button">保存全部配置并重启网关</button>
     <button id="reload" type="button">重新读取</button>
     <button id="status" type="button">查看网关状态</button>
   </div>
@@ -132,45 +433,339 @@
   <div class="status" id="msg"></div>
   <div class="path">
     <span>配置文件：</span><code id="file">（读取中）</code>
-    <button id="copy" type="button" style="padding:2px 8px;font-size:11px">复制路径</button>
+    <button id="copy" type="button" class="ghost" style="padding:2px 8px;font-size:11px">复制路径</button>
   </div>
 
 <script>
 (function () {
-  const bridge = window.pluginBridge;
-  const ids = ['studentId', 'password', 'apiKey', 'baseUrl', 'gatewayPort', 'rpm',
-    'httpBind', 'socksBind', 'idleMinutes', 'startSeconds', 'proxyDomains', 'tunnelEnabled'];
+  const ids = [
+    'studentId', 'password', 'apiKey', 'baseUrl', 'gatewayPort', 'rpm',
+    'httpBind', 'socksBind', 'idleMinutes', 'startSeconds', 'proxyDomains', 'tunnelEnabled'
+  ];
   const $ = (id) => document.getElementById(id);
   const msg = $('msg');
+  let activeLivePort = 0;
+  let rawConfigFilePath = '';
+  let enginePollTimer = null;
 
   function show(text, kind) {
     msg.textContent = text || '';
     msg.className = 'status' + (kind ? ' ' + kind : '');
   }
 
-  function call(channel, payload) {
-    if (!bridge || typeof bridge.invoke !== 'function') {
-      return Promise.reject(new Error('当前环境没有 pluginBridge，请在插件面板中打开'));
+  async function getBridge(timeoutMs = 4000) {
+    if (window.pluginBridge && typeof window.pluginBridge.invoke === 'function') {
+      return window.pluginBridge;
     }
-    return payload === undefined ? bridge.invoke(channel) : bridge.invoke(channel, payload);
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      await new Promise((r) => setTimeout(r, 30));
+      if (window.pluginBridge && typeof window.pluginBridge.invoke === 'function') {
+        return window.pluginBridge;
+      }
+    }
+    throw new Error('当前环境未检测到 pluginBridge，请在 PI-Desktop 插件面板或右边栏视图中打开');
   }
 
-  async function load() {
-    show('正在读取配置…');
+  async function call(channel, payload) {
+    const b = await getBridge();
+    return payload === undefined ? b.invoke(channel) : b.invoke(channel, payload);
+  }
+
+  function flashButtonCopied(btn) {
+    if (!btn) return;
+    if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent;
+    btn.textContent = '✓ 已复制';
+    btn.classList.add('copied');
+    if (btn._copyTimer) clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => {
+      btn.textContent = btn.dataset.origLabel || btn.textContent;
+      btn.classList.remove('copied');
+    }, 1600);
+  }
+
+  async function copyTextReliable(text, btn, label) {
+    const val = String(text || '').trim();
+    if (!val) return;
+    let ok = false;
     try {
-      const view = await call('config:read');
-      for (const id of ids) {
-        if (id === 'password' || id === 'apiKey') { $(id).value = ''; continue; }
-        if (id === 'tunnelEnabled') { $(id).value = view.tunnelEnabled ? 'true' : 'false'; continue; }
-        $(id).value = view[id] === undefined || view[id] === null ? '' : view[id];
+      const res = await call('clipboard:copy', { text: val });
+      ok = Boolean(res && res.ok);
+    } catch { /* fallback below */ }
+
+    if (!ok && window.pluginBridge && window.pluginBridge.clipboard && typeof window.pluginBridge.clipboard.writeText === 'function') {
+      try { await window.pluginBridge.clipboard.writeText(val); ok = true; } catch { /* ignore */ }
+    }
+    if (!ok && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try { await navigator.clipboard.writeText(val); ok = true; } catch { /* ignore */ }
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = val;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch { /* ignore */ }
+    }
+
+    if (ok) {
+      flashButtonCopied(btn);
+      show('已复制' + (label ? ' ' + label : '') + '：' + val, 'ok');
+    } else {
+      show('自动复制受限，请手动复制：' + val, 'err');
+    }
+  }
+
+  function currentEndpointUrl() {
+    const typedPort = Number($('gatewayPort') && $('gatewayPort').value) || 0;
+    const port = activeLivePort || typedPort || 41900;
+    return 'http://127.0.0.1:' + port + '/v1';
+  }
+
+  function updateEndpointPreview() {
+    const ep = $('endpointPreview');
+    if (ep) ep.textContent = currentEndpointUrl();
+  }
+
+  function bindModelCopyButtons(container) {
+    if (!container) return;
+    container.querySelectorAll('.copy-model-btn').forEach((btn) => {
+      if (btn.dataset.bound === '1') return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => {
+        const model = btn.getAttribute('data-model');
+        if (model) copyTextReliable(model, btn, '模型 ID');
+      });
+    });
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n <= 0) return '0 B';
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    return (n / 1024).toFixed(1) + ' KB';
+  }
+
+  function renderTunWarning(tunList) {
+    const box = $('tunWarnBox');
+    if (!box) return;
+    if (Array.isArray(tunList) && tunList.length > 0) {
+      const names = tunList.map((t) => t.name + ' (' + t.address + ')').join('、');
+      box.style.display = 'block';
+      box.textContent = '⚠️ 检测到系统虚拟网卡（TUN 模式）：' + names + '。若校外隧道握手报 SHUTDOWN 或连接超时，请在 Clash / Sing-box / v2rayN 规则中将 *.nuaa.edu.cn（尤其 v.nuaa.edu.cn 与 token.nuaa.edu.cn）设为 DIRECT 直连。';
+    } else {
+      box.style.display = 'none';
+      box.textContent = '';
+    }
+  }
+
+  async function refreshEngine() {
+    try {
+      const st = await call('engine:status');
+      const badge = $('rtBadge');
+      const summary = $('runtimeStatusSummary');
+      const pathHint = $('enginePathHint');
+      const proxyHint = $('proxyHint');
+      const installBtn = $('installEngineBtn');
+      const bar = $('engineBar');
+      const fill = $('engineBarFill');
+      const prog = $('engineProgress');
+      const t = st.tunnel || {};
+      const inst = st.install || {};
+
+      const sourceLabel = st.source === 'data'
+        ? '数据目录持久化（升级 slim 包不会丢失）'
+        : st.source === 'bundled'
+          ? '插件内置引擎'
+          : st.source === 'custom'
+            ? '自定义路径'
+            : '尚未安装';
+
+      const tunnelDesc = t.state === 'ready'
+        ? ('运行中' + (t.pid ? ' PID ' + t.pid : '') + (t.external ? ' · 复用外部实例' : ''))
+        : t.state === 'starting'
+          ? '正在握手建立隧道…'
+          : '按需待命（校外请求时自动拉起）';
+
+      if (st.ready) {
+        badge.className = 'badge ok';
+        badge.textContent = t.state === 'ready'
+          ? ('隧道运行中' + (t.pid ? ' (PID ' + t.pid + ')' : ''))
+          : ('已就绪 ' + st.version);
+        summary.innerHTML = '<span style="color:#6bd48a;">●</span> <b>zju-connect ' + st.version + ' 已就绪</b>（' + formatBytes(st.bytes) + ' · SHA-256 校验通过 · ' + tunnelDesc + '）';
+        installBtn.textContent = '重新下载/修复官方引擎 ' + st.version;
+        installBtn.className = '';
+      } else if (st.exists && !st.valid) {
+        badge.className = 'badge err';
+        badge.textContent = '校验未通过';
+        summary.innerHTML = '<span style="color:#ff8a80;">●</span> <b>引擎文件哈希不匹配或已损坏</b>，请点击下方按钮重新下载官方 ' + st.version + '。';
+        installBtn.textContent = '重新下载官方引擎 ' + st.version + ' (约 6 MB)';
+        installBtn.className = 'primary primary-full';
+      } else {
+        badge.className = 'badge warn';
+        badge.textContent = '待下载引擎';
+        summary.innerHTML = '<span style="color:#eab308;">●</span> <b>尚未安装 zju-connect 隧道引擎</b>（若在校园网内或已开官方 EasyConnect 可直接使用；校外请点击下方一键下载）。';
+        installBtn.textContent = '一键下载官方引擎 ' + st.version + ' (约 6 MB)';
+        installBtn.className = 'primary primary-full';
       }
-      $('file').textContent = view.file + (view.exists ? '' : '（尚未创建）');
-      $('passwordHint').textContent = view.hasPassword ? '已设置，留空则不修改' : '尚未设置';
-      $('apiKeyHint').textContent = view.hasApiKey ? '已设置，留空则不修改' : '尚未设置';
-      const warn = (view.warnings || []).filter(Boolean);
-      show(warn.length ? '已读取。注意：\n' + warn.join('\n') : '已读取配置。', warn.length ? '' : 'ok');
+
+      pathHint.textContent = '引擎位置：' + (st.path || '未就绪') + '（来源：' + sourceLabel + '）';
+      proxyHint.textContent = st.systemProxy
+        ? 'API 流量已隔离系统代理；下载 GitHub 官方引擎时会自动借道系统代理 ' + st.systemProxy
+        : 'API 流量已彻底隔离系统代理（固定直连 / 校园隧道连接池）';
+
+      const busy = inst.phase === 'downloading' || inst.phase === 'extracting' || inst.phase === 'verifying';
+      installBtn.disabled = busy;
+      if (busy) {
+        const pct = inst.phase === 'downloading'
+          ? Math.min(92, Math.max(5, Math.round(((inst.received || 0) / Math.max(1, inst.total || 1)) * 90)))
+          : inst.phase === 'extracting' ? 95 : 98;
+        bar.className = 'bar';
+        fill.style.width = pct + '%';
+        const phaseMap = {
+          downloading: '正在下载压缩包 ' + formatBytes(inst.received) + ' / 约 ' + formatBytes(inst.total) + '…',
+          extracting: '下载完成，正在解压 zju-connect.exe…',
+          verifying: '正在校验官方 SHA-256 签名并写入数据目录…',
+        };
+        prog.textContent = phaseMap[inst.phase] || '处理中…';
+        if (!enginePollTimer) {
+          enginePollTimer = setTimeout(() => { enginePollTimer = null; refreshEngine(); }, 600);
+        }
+      } else if (inst.phase === 'error' && inst.error) {
+        bar.className = 'bar fail';
+        fill.style.width = '100%';
+        prog.textContent = '下载失败：' + inst.error;
+      } else if (st.ready) {
+        bar.className = 'bar done';
+        fill.style.width = '100%';
+        prog.textContent = (t.hint || t.lastError)
+          ? ('最近隧道提示：' + (t.hint || t.lastError))
+          : ('SHA-256: ' + String(st.sha256 || '').slice(0, 16) + '… · 卸载或升级插件不会丢失持久化引擎');
+      } else {
+        bar.className = 'bar';
+        fill.style.width = '0%';
+        prog.textContent = '支持一键从 GitHub Releases 下载并校验 zju-connect ' + st.version + '（AGPL-3.0）';
+      }
     } catch (error) {
-      show('读取失败：' + (error && error.message ? error.message : error), 'err');
+      $('rtBadge').className = 'badge err';
+      $('rtBadge').textContent = '状态异常';
+      $('runtimeStatusSummary').textContent = '读取引擎状态失败：' + ((error && error.message) || error);
+    }
+  }
+
+  function updateAuthCard(view, gwSnap) {
+    const badge = $('authBadge');
+    const title = $('authStatusText');
+    const hasKey = Boolean(view && view.hasApiKey);
+    const hasVpnCred = Boolean(view && view.studentId && view.hasPassword);
+    const tunnelEnabled = view ? Boolean(view.tunnelEnabled) : true;
+    const route = gwSnap && gwSnap.lastRoute ? gwSnap.lastRoute : '';
+
+    if (!hasKey) {
+      badge.className = 'badge warn';
+      badge.textContent = '待填 API Key';
+      title.innerHTML = '<span style="color:#eab308;">●</span> <b>尚未配置智小航 API Key</b> — 请在下方填入 API Key 并点击「保存凭据并重启网关」。';
+      return;
+    }
+    if (hasVpnCred || !tunnelEnabled) {
+      badge.className = 'badge ok';
+      badge.textContent = hasVpnCred ? '凭据已齐备' : '校内直连模式';
+      title.innerHTML = '<span style="color:#6bd48a;">✓</span> <b>' + (hasVpnCred ? 'API Key 与校园网账号均已配置' : 'API Key 已配置（仅校内直连）') + '</b>'
+        + (route ? ' · 最近路由：<code>' + route + '</code>' : '');
+    } else {
+      badge.className = 'badge info';
+      badge.textContent = '校内可用 / 校外待填学号';
+      title.innerHTML = '<span style="color:#8cb0ff;">●</span> <b>API Key 已配置</b>（校内/EasyConnect 下可直接用；若在校外使用请补齐学号与校园网密码）。';
+    }
+  }
+
+  function renderDiagnostics(snap) {
+    if (!snap) return;
+    renderTunWarning(snap.tunInterfaces);
+    if (!snap.running) {
+      $('mRoute').textContent = '网关未启动';
+      return;
+    }
+    const c = snap.counters || {};
+    $('mRequests').textContent = String(c.requests || 0);
+    $('mRoute').textContent = snap.lastRoute || '按需待命';
+    $('mRetry429').textContent = String(c.retries429 || 0);
+    $('mEmptyRetry').textContent = String(c.emptyStreamRetries || 0);
+    $('mSelfHeal').textContent = String(c.tunnelRecoveries || 0);
+    $('mSanitized').textContent = String(c.sanitized || 0);
+
+    const nicText = snap.vpnInterface
+      ? ('检测到官方 Sangfor 网卡：' + snap.vpnInterface.name + ' (' + snap.vpnInterface.address + ')')
+      : '未检测到官方 EasyConnect 网卡（校外将按需使用私有 zju-connect 隧道）';
+    const errText = snap.tunnel && (snap.tunnel.hint || snap.tunnel.lastError)
+      ? (' · 隧道诊断：' + (snap.tunnel.hint || snap.tunnel.lastError))
+      : (snap.lastError ? (' · 最近异常：' + String(snap.lastError).slice(0, 120)) : '');
+    $('diagNicLine').textContent = nicText + errText;
+
+    const listEl = $('recentReqList');
+    const items = Array.isArray(snap.recentRequests) ? snap.recentRequests.slice().reverse() : [];
+    if (items.length === 0) {
+      listEl.innerHTML = '<div class="req-row"><span class="hint">暂无转发请求（在对话中发起一次模型调用后此处将实时显示路由与耗时）</span></div>';
+      return;
+    }
+    listEl.innerHTML = '';
+    items.slice(0, 12).forEach((r) => {
+      const row = document.createElement('div');
+      row.className = 'req-row';
+      const timeStr = r.at ? String(r.at).slice(11, 19) : '--:--:--';
+      const codeColor = r.upstreamStatus >= 200 && r.upstreamStatus < 300
+        ? '#6bd48a'
+        : r.upstreamStatus >= 400 ? '#ff8a80' : '#94a3b8';
+      const left = document.createElement('span');
+      left.textContent = timeStr + '  ' + (r.path || '/v1/...');
+      const right = document.createElement('span');
+      right.style.color = codeColor;
+      right.textContent = (r.route || '-') + ' · HTTP ' + (r.upstreamStatus || 0) + ' · ' + (r.ms || 0) + 'ms' + (r.aborted ? ' [已取消]' : '');
+      row.appendChild(left);
+      row.appendChild(right);
+      listEl.appendChild(row);
+    });
+  }
+
+  let cachedConfigView = null;
+
+  async function load(silent) {
+    if (!silent) show('正在读取配置…');
+    try {
+      const [view, snap] = await Promise.all([
+        call('config:read'),
+        call('gateway:status').catch(() => null),
+      ]);
+      cachedConfigView = view;
+      for (const id of ids) {
+        const el = $(id);
+        if (!el) continue;
+        if (id === 'password' || id === 'apiKey') { el.value = ''; continue; }
+        if (id === 'tunnelEnabled') { el.value = view.tunnelEnabled ? 'true' : 'false'; continue; }
+        el.value = view[id] === undefined || view[id] === null ? '' : view[id];
+      }
+      activeLivePort = Number((snap && snap.port) || view.livePort) || 0;
+      updateEndpointPreview();
+
+      rawConfigFilePath = view.file || '';
+      $('file').textContent = view.file + (view.exists ? '' : '（尚未创建，首次保存后生成）');
+      $('passwordHint').textContent = view.hasPassword ? '✓ 已保存密码（留空则保持不变）' : '尚未设置（校外按需隧道必填）';
+      $('apiKeyHint').textContent = view.hasApiKey ? '✓ 已保存 API Key（留空则保持不变）' : '尚未设置（必填）';
+
+      updateAuthCard(view, snap);
+      if (snap) renderDiagnostics(snap);
+
+      if (!silent) {
+        const warn = (view.warnings || []).filter(Boolean);
+        show(warn.length ? '已读取配置。提示：\n' + warn.join('\n') : '配置与网关状态已同步。', warn.length ? '' : 'ok');
+      }
+    } catch (error) {
+      if (!silent) show('读取失败：' + (error && error.message ? error.message : error), 'err');
     }
   }
 
@@ -178,6 +773,7 @@
     const payload = {};
     for (const id of ids) {
       const el = $(id);
+      if (!el) continue;
       if (id === 'password' || id === 'apiKey') {
         if (el.value !== '') payload[id] = el.value;
         continue;
@@ -189,66 +785,233 @@
     return payload;
   }
 
-  async function save() {
-    const button = $('save');
-    button.disabled = true;
-    show('正在保存…');
+  async function save(triggerBtn) {
+    const buttons = [$('save'), $('saveAuthBtn')].filter(Boolean);
+    buttons.forEach((b) => { b.disabled = true; });
+    show('正在保存配置并同步网关…');
     try {
       const result = await call('config:write', collect());
       if (!result || result.ok !== true) {
         show('保存失败：\n' + ((result && result.errors) || ['未知错误']).join('\n'), 'err');
         return;
       }
-      const lines = ['已保存到 ' + result.file];
-      if (result.changed && result.changed.length) lines.push('修改项：' + result.changed.join(', '));
-      if (result.port) lines.push('网关已重启，监听端口 ' + result.port);
-      if (result.restartError) lines.push('重启失败：' + result.restartError);
+      if (result.port) activeLivePort = Number(result.port) || activeLivePort;
+      const lines = ['✓ 已保存到 ' + result.file];
+      if (result.changed && result.changed.length) lines.push('更新字段：' + result.changed.join(', '));
+      if (result.port) lines.push('守护网关已就绪：http://127.0.0.1:' + result.port + '/v1');
+      if (result.restartError) lines.push('网关重启异常：' + result.restartError);
       show(lines.join('\n'), result.restartError ? 'err' : 'ok');
-      await load().catch(function () {});
+      await Promise.allSettled([load(true), refreshEngine()]);
     } catch (error) {
       show('保存失败：' + (error && error.message ? error.message : error), 'err');
     } finally {
-      button.disabled = false;
+      buttons.forEach((b) => { b.disabled = false; });
     }
   }
 
   async function status() {
-    show('正在查询…');
+    show('正在查询守护网关状态…');
     try {
       const snap = await call('gateway:status');
-      if (!snap || snap.running !== true) { show('网关未运行', 'err'); return; }
+      renderDiagnostics(snap);
+      if (cachedConfigView) updateAuthCard(cachedConfigView, snap);
+      if (!snap || snap.running !== true) { show('守护网关当前未运行', 'err'); return; }
+      activeLivePort = Number(snap.port) || activeLivePort;
+      updateEndpointPreview();
       const t = snap.tunnel || {};
       show([
-        '网关 127.0.0.1:' + snap.port + ' · 限流 ' + snap.rpm + ' RPM',
-        '隧道 ' + (t.state || '未知') + (t.pid ? ' (pid ' + t.pid + ')' : ''),
-        '最近路由 ' + (snap.lastRoute || '未判定'),
-        snap.lastError ? '最近错误 ' + String(snap.lastError).slice(0, 160) : '最近无错误',
-        snap.apiKeyPresent ? '' : 'API Key 未填写',
-        snap.credentialsPresent ? '' : '学号/密码未填写',
+        '守护网关监听：http://127.0.0.1:' + snap.port + '/v1 · 限流 ' + snap.rpm + ' RPM（排队 ' + (snap.waiting || 0) + '）',
+        '私有隧道：' + (t.state || '未知') + (t.pid ? ' (PID ' + t.pid + ')' : '') + (t.external ? ' [复用外部实例]' : ''),
+        '最近路由：' + (snap.lastRoute || '尚未发起请求'),
+        (t.hint || t.lastError) ? ('隧道提示：' + (t.hint || t.lastError)) : '',
+        snap.lastError ? ('最近错误：' + String(snap.lastError).slice(0, 180)) : '运行健康，最近无错误',
       ].filter(Boolean).join('\n'), 'ok');
     } catch (error) {
       show('查询失败：' + (error && error.message ? error.message : error), 'err');
     }
   }
 
-  $('save').addEventListener('click', save);
-  $('reload').addEventListener('click', load);
-  $('status').addEventListener('click', status);
-  $('copy').addEventListener('click', async function () {
-    const text = $('file').textContent || '';
+  async function runProbe() {
+    const btn = $('probeBtn');
+    btn.disabled = true;
+    show('正在探测校园网直连与隧道可达性…');
     try {
-      if (bridge && bridge.clipboard && typeof bridge.clipboard.writeText === 'function') {
-        await bridge.clipboard.writeText(text);
-        show('路径已复制', 'ok');
+      const res = await call('gateway:probe');
+      renderTunWarning(res.tunInterfaces);
+      const lines = [];
+      if (res.direct && res.direct.ok) {
+        lines.push('✓ 校园网/官方网卡直连可达（HTTP ' + res.direct.status + ' · ' + res.direct.elapsedMs + 'ms），无需拉起私有隧道。');
+      } else if (res.serverReachable5xx) {
+        lines.push('⚠️ 校园网链路已直连到达校内服务器（HTTP ' + res.direct.status + '），但智小航上游服务暂时返回 5xx 错误（不会误判拉起隧道）。');
       } else {
-        show('剪贴板不可用，请手动选择路径：' + text, 'err');
+        lines.push('直连探测：当前不在校园网内（' + ((res.direct && res.direct.kind) || 'unreachable') + '）。');
+        if (res.tunnel && res.tunnel.attempted) {
+          if (res.tunnel.ok) {
+            lines.push('✓ 私有 zju-connect 隧道已成功握手就绪' + (res.tunnel.pid ? '（PID ' + res.tunnel.pid + '）' : '') + '，可正常调用模型！');
+          } else {
+            lines.push('✗ 私有隧道未能就绪：' + (res.tunnel.hint || res.tunnel.lastError || '请检查学号密码或引擎状态'));
+          }
+        } else if (res.tunnel && res.tunnel.hint) {
+          lines.push('提示：' + res.tunnel.hint);
+        }
       }
+      if (!res.apiKeyPresent) lines.push('注意：尚未保存智小航 API Key。');
+      show(lines.join('\n'), (res.ok || res.serverReachable5xx) ? 'ok' : 'err');
+      await Promise.allSettled([load(true), refreshEngine()]);
     } catch (error) {
-      show('复制失败：' + (error && error.message ? error.message : error), 'err');
+      show('探测失败：' + ((error && error.message) || error), 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function fetchModels() {
+    const btn = $('fetchModelsBtn');
+    const drawer = $('modelsDrawer');
+    const meta = $('modelsDrawerMeta');
+    const chips = $('liveModelChips');
+    btn.disabled = true;
+    drawer.classList.add('open');
+    meta.textContent = '正在通过本地守护网关拉取实时模型列表（校外首次拉取可能需等待数秒建立隧道）…';
+    chips.innerHTML = '';
+    try {
+      const res = await call('gateway:models');
+      if (!res || !res.ok) {
+        meta.textContent = '拉取失败：' + ((res && res.error) || '未知错误');
+        show('获取模型列表失败：' + ((res && res.error) || '未知错误'), 'err');
+        return;
+      }
+      meta.textContent = '✓ 共获取到 ' + res.count + ' 个实时可用模型（点击任一按钮即可复制模型 ID）：';
+      res.models.forEach((m) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ghost copy-model-btn';
+        b.setAttribute('data-model', m.id);
+        const ctxStr = m.contextWindow >= 1000 ? (' · ' + Math.round(m.contextWindow / 1000) + 'K') : '';
+        b.textContent = '📋 ' + m.id + ctxStr;
+        chips.appendChild(b);
+      });
+      bindModelCopyButtons(chips);
+      show('已从上游同步 ' + res.count + ' 个可用模型。', 'ok');
+      await load(true);
+    } catch (error) {
+      meta.textContent = '请求异常：' + ((error && error.message) || error);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // 事件绑定
+  $('save').addEventListener('click', () => save($('save')));
+  $('saveAuthBtn').addEventListener('click', () => save($('saveAuthBtn')));
+  $('reload').addEventListener('click', () => load(false));
+  $('status').addEventListener('click', status);
+  $('probeBtn').addEventListener('click', runProbe);
+  $('fetchModelsBtn').addEventListener('click', fetchModels);
+  $('refreshDiagBtn').addEventListener('click', status);
+  $('refreshRuntimeBtn').addEventListener('click', refreshEngine);
+
+  $('gatewayPort').addEventListener('input', () => {
+    activeLivePort = 0;
+    updateEndpointPreview();
+  });
+
+  $('copyEndpointBtn').addEventListener('click', () => {
+    copyTextReliable(currentEndpointUrl(), $('copyEndpointBtn'), 'API 端点');
+  });
+
+  $('copyProviderGuideBtn').addEventListener('click', async () => {
+    const btn = $('copyProviderGuideBtn');
+    try {
+      const portVal = activeLivePort || Number($('gatewayPort').value) || 41900;
+      const res = await call('clipboard:provider-config', { port: portVal });
+      if (res && res.ok) {
+        flashButtonCopied(btn);
+        show('已复制完整兼容服务配置说明（' + currentEndpointUrl() + '）', 'ok');
+        return;
+      }
+      await copyTextReliable((res && res.text) || currentEndpointUrl(), btn, '兼容服务说明');
+    } catch {
+      await copyTextReliable(currentEndpointUrl(), btn, 'API 端点');
     }
   });
 
-  load();
+  $('copy').addEventListener('click', () => {
+    const target = rawConfigFilePath || ($('file').textContent || '').replace(/（.*$/, '');
+    copyTextReliable(target, $('copy'), '配置文件路径');
+  });
+
+  $('installEngineBtn').addEventListener('click', async () => {
+    try {
+      show('已启动官方 zju-connect v1.3.1 下载与 SHA-256 校验任务…');
+      await call('engine:install');
+      await refreshEngine();
+    } catch (error) {
+      show('启动下载失败：' + ((error && error.message) || error), 'err');
+    }
+  });
+
+  $('testTunnelBtn').addEventListener('click', async () => {
+    const btn = $('testTunnelBtn');
+    btn.disabled = true;
+    show('正在尝试启动/重连私有隧道…');
+    try {
+      const res = await call('tunnel:control', { action: 'restart' });
+      if (res && res.ok) {
+        show('✓ 私有隧道已连接就绪' + (res.tunnel && res.tunnel.pid ? '（PID ' + res.tunnel.pid + '）' : ''), 'ok');
+      } else {
+        show('隧道未能就绪：' + ((res && res.error) || '请先检查第 1 步引擎与第 2 步学号密码'), 'err');
+      }
+      await Promise.allSettled([refreshEngine(), load(true)]);
+    } catch (error) {
+      show('操作失败：' + ((error && error.message) || error), 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('stopTunnelBtn').addEventListener('click', async () => {
+    try {
+      await call('tunnel:control', { action: 'stop' });
+      show('私有隧道已关闭（下次校外请求时将自动按需拉起）。', 'ok');
+      await Promise.allSettled([refreshEngine(), load(true)]);
+    } catch (error) {
+      show('关闭隧道失败：' + ((error && error.message) || error), 'err');
+    }
+  });
+
+  $('cleanupEngineBtn').addEventListener('click', async () => {
+    try {
+      const res = await call('engine:cleanup');
+      if (res && res.ok) {
+        show('已清理数据目录中的持久化引擎文件。', 'ok');
+      } else {
+        show('清理失败：' + ((res && res.error) || '未知错误'), 'err');
+      }
+      await refreshEngine();
+    } catch (error) {
+      show('清理异常：' + ((error && error.message) || error), 'err');
+    }
+  });
+
+  bindModelCopyButtons($('presetModelChips'));
+
+  async function init() {
+    await Promise.allSettled([load(false), refreshEngine()]);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      load(true);
+      refreshEngine();
+    }
+  });
 })();
 </script>
 </body>

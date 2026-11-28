@@ -12,6 +12,8 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
+// 自动化测试期间禁用真实系统 clip.exe，避免污染本机剪贴板；单独用例通过注入 spawnSync 验证 UTF-16LE 写入。
+process.env.ZXH_DISABLE_SYSTEM_CLIPBOARD = '1';
 const root = path.resolve(__dirname, '..');
 const sanitize = require(path.join(root, 'lib/sanitize.js'));
 const { createPacer } = require(path.join(root, 'lib/rate-limit.js'));
@@ -899,6 +901,253 @@ async function main() {
     assert.strictEqual(registered.commands.length, 0, '卸载后命令应被注销');
     fake.server.close();
     for (const k of Object.keys(previousEnv)) delete process.env[k];
+  });
+
+  await suite('加固: detectTunInterfaces 识别 TUN 虚拟网卡并排除官方 Sangfor', async () => {
+    const found = netIsolate.detectTunInterfaces({
+      'Meta Tunnel': [{ family: 'IPv4', internal: false, address: '198.18.0.1' }],
+      'Sangfor SSL VPN CS Support System VNIC': [{ family: 'IPv4', internal: false, address: '10.251.1.9' }],
+      Ethernet: [{ family: 'IPv4', internal: false, address: '192.168.1.5' }],
+    });
+    assert.strictEqual(found.length, 1);
+    assert.strictEqual(found[0].name, 'Meta Tunnel');
+    assert.strictEqual(found[0].address, '198.18.0.1');
+  });
+
+  await suite('加固: 上游探测返回 5xx 时视为校内可达服务器故障，不误拉起私有隧道', async () => {
+    const upstream502 = http.createServer((req, res) => {
+      res.writeHead(502, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<html><body>502 Bad Gateway - nginx</body></html>');
+    });
+    await new Promise((r) => upstream502.listen(0, '127.0.0.1', r));
+    const uPort = upstream502.address().port;
+
+    let tunnelEnsured = 0;
+    const fakeTunnel = {
+      ready: () => false,
+      touch: () => {},
+      ensureReady: async () => { tunnelEnsured += 1; return true; },
+      stop: async () => {},
+      status: () => ({ state: 'stopped', pid: null, httpBind: '127.0.0.1:11081', lastError: '', hint: '' }),
+    };
+    const gw = createGateway({
+      getConfig: () => baseConfig({
+        baseUrl: `http://127.0.0.1:${uPort}/v1`,
+        tunnel: { ...baseConfig().tunnel, enabled: true },
+        probe: { timeoutMs: 2000, cacheMs: 0 },
+      }),
+      tunnel: fakeTunnel,
+      log: () => {},
+    });
+    const gPort = await gw.listen([0]);
+    try {
+      const res = await request(gPort, { path: '/v1/chat/completions', body: { model: 'm', messages: [] } });
+      assert.strictEqual(res.status, 502);
+      assert.strictEqual(tunnelEnsured, 0, '上游 502 不得误判校外而拉起 zju-connect');
+      const snap = gw.statusSnapshot();
+      assert.match(snap.lastRoute, /upstream-502/);
+    } finally {
+      gw.close();
+      upstream502.close();
+    }
+  });
+
+  await suite('加固: 隧道链路遇到 ECONNRESET 时自动驱逐连接池并自愈重试一次', async () => {
+    // 1) 验证 ConnectTunnelAgent 闲置连接池超期自动销毁（防服务端静默断流）
+    const shortAgent = transport.createTunnelAgent({
+      proxy: { host: '127.0.0.1', port: 11081 },
+      connectTimeoutMs: 2000,
+      freeSocketTimeoutMs: 35,
+    });
+    const dummySocket = new net.Socket();
+    let destroyed = false;
+    dummySocket.destroy = () => { destroyed = true; return dummySocket; };
+    shortAgent.emit('free', dummySocket, { host: 'token.nuaa.edu.cn', port: 443 });
+    await new Promise((r) => setTimeout(r, 70));
+    assert.strictEqual(destroyed, true, '闲置超过 freeSocketTimeoutMs 的隧道 socket 应被主动驱逐');
+    shortAgent.destroy();
+
+    // 2) 验证网关在 tunnel 路由遇到 ECONNRESET 时驱逐旧 Agent 并自动重试恢复
+    const aliveProxy = net.createServer((s) => s.on('error', () => {}));
+    await new Promise((r) => aliveProxy.listen(0, '127.0.0.1', r));
+    const proxyBind = `127.0.0.1:${aliveProxy.address().port}`;
+
+    const goodUpstream = http.createServer((req, res) => {
+      if (req.url.endsWith('/models')) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<html><title>统一身份认证 - 仅限校内访问</title></html>');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: 'ok-after-heal', choices: [{ message: { content: 'healed' } }] }));
+    });
+    await new Promise((r) => goodUpstream.listen(0, '127.0.0.1', r));
+    const uPort = goodUpstream.address().port;
+
+    const origSend = transport.sendUpstream;
+    let forwardCalls = 0;
+    transport.sendUpstream = async (opts) => {
+      forwardCalls += 1;
+      if (forwardCalls === 1) {
+        throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+      }
+      return origSend(opts);
+    };
+
+    const fakeTunnel = {
+      ready: () => true,
+      touch: () => {},
+      ensureReady: async () => true,
+      stop: async () => {},
+      status: () => ({ state: 'ready', pid: 9999, httpBind: proxyBind, lastError: '', hint: '' }),
+    };
+    const gw = createGateway({
+      getConfig: () => baseConfig({
+        baseUrl: `http://127.0.0.1:${uPort}/v1`,
+        tunnel: { ...baseConfig().tunnel, enabled: true, httpBind: proxyBind },
+        probe: { timeoutMs: 2000, cacheMs: 60000 },
+      }),
+      tunnel: fakeTunnel,
+      log: () => {},
+    });
+    const gPort = await gw.listen([0]);
+    try {
+      const res = await request(gPort, { path: '/v1/chat/completions', body: { model: 'm', messages: [] } });
+      assert.strictEqual(res.status, 200, `自愈后应返回 200，实际 ${res.status}: ${res.text}`);
+      assert.ok(res.text.includes('healed'));
+      assert.strictEqual(forwardCalls, 2, '应重试第 2 次转发');
+      assert.strictEqual(gw.statusSnapshot().counters.tunnelRecoveries, 1, '应记录 1 次隧道自愈');
+    } finally {
+      transport.sendUpstream = origSend;
+      gw.close();
+      aliveProxy.close();
+      goodUpstream.close();
+    }
+  });
+
+  await suite('加固与融合: diagnoseTunnelFailure、持久化引擎解析、残留 PID 安全清理与 UTF-16LE 剪贴板', async () => {
+    const { diagnoseTunnelFailure, resolveEngineExePath } = require(path.join(root, 'lib/tunnel.js'));
+    const engine = require(path.join(root, 'lib/engine.js'));
+
+    const shutdownHint = diagnoseTunnelFailure('ERRO client received SHUTDOWN (cmd 0x08)', '');
+    assert.match(shutdownHint, /单会话互踢|被踢下线|SHUTDOWN/);
+    const portHint = diagnoseTunnelFailure('bind: Only one usage of each socket address (10048)', '');
+    assert.match(portHint, /端口已被.*占用/);
+    const pkgDir = tempDir('eng-pkg');
+    const datDir = tempDir('eng-data');
+    fs.mkdirSync(path.join(pkgDir, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(datDir, 'runtime'), { recursive: true });
+    const bundledExe = path.join(pkgDir, 'bin', 'zju-connect.exe');
+    const persistedExe = path.join(datDir, 'runtime', 'zju-connect.exe');
+    fs.writeFileSync(bundledExe, 'stub');
+    assert.strictEqual(
+      path.resolve(resolveEngineExePath({ cfgExePath: 'bin/zju-connect.exe', dataPath: datDir, packageRoot: pkgDir })),
+      path.resolve(bundledExe),
+      '数据目录尚无持久化引擎时应回退内置 bin/zju-connect.exe',
+    );
+    fs.writeFileSync(persistedExe, 'persisted-stub');
+    assert.strictEqual(
+      path.resolve(resolveEngineExePath({ cfgExePath: 'bin/zju-connect.exe', dataPath: datDir, packageRoot: pkgDir })),
+      path.resolve(persistedExe),
+      '数据目录存在持久化引擎时应优先使用',
+    );
+
+    // PID 追踪清理：只杀插件记录的残留 zju-connect，绝不碰独立托盘 PID
+    const fakeTmp = tempDir('tray-tmp');
+    fs.writeFileSync(path.join(fakeTmp, 'nuaa-campus-vpn.json'), JSON.stringify({ pid: 7777 }), 'utf8');
+    engine.updateTrackedPid(datDir, 'api', 8888);
+    engine.updateTrackedPid(datDir, 'browse', 7777);
+    const killed = [];
+    const reaped = engine.reapTrackedOrphans({
+      dataPath: datDir,
+      activePids: [],
+      deps: {
+        tempDir: fakeTmp,
+        isZjuConnectPid: () => true,
+        killPid: (pid) => { killed.push(pid); },
+      },
+    });
+    assert.strictEqual(reaped, 1);
+    assert.deepStrictEqual(killed, [8888], '绝不能误杀独立托盘持有的 PID 7777');
+
+    // UTF-16LE（无 BOM）剪贴板编码校验
+    let capturedInput = null;
+    const sampleText = 'http://127.0.0.1:41900/v1 · 智小航';
+    const clipRes = await engine.writeClipboardText(sampleText, {
+      platform: 'win32',
+      spawnSync: (cmd, args, opts) => {
+        assert.strictEqual(cmd, 'clip.exe');
+        capturedInput = opts.input;
+        return { status: 0 };
+      },
+    });
+    assert.strictEqual(clipRes.ok, true);
+    assert.strictEqual(clipRes.method, 'clip.exe');
+    assert.ok(Buffer.isBuffer(capturedInput));
+    assert.notStrictEqual(capturedInput.readUInt16LE(0), 0xFEFF, '严禁带 UTF-16 BOM');
+    assert.strictEqual(capturedInput.toString('utf16le'), sampleText);
+  });
+
+  await suite('融合: 三步走面板新增通道（engine:status / gateway:models / clipboard:copy）正常响应', async () => {
+    const plugin = require(path.join(root, 'main.js'));
+    const html = fs.readFileSync(path.join(root, 'renderer/config.html'), 'utf8');
+    assert.match(html, /3\. 在模型面板中添加使用/);
+    assert.match(html, /id="copyEndpointBtn"/);
+    assert.match(html, /clipboard:copy/);
+
+    const fakeUpstream = http.createServer((req, res) => {
+      if (req.url.endsWith('/models')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          data: [
+            { id: 'glm-5.3', owned_by: 'octafuse', model_info: { display_name: 'GLM 5.3', context_window: 200000 } },
+            { id: 'kimi-k3', owned_by: 'octafuse', model_info: { display_name: 'Kimi K3', context_window: 256000 } },
+          ],
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((r) => fakeUpstream.listen(0, '127.0.0.1', r));
+    const uPort = fakeUpstream.address().port;
+    const dDir = tempDir('panel-ipc-data');
+    fs.writeFileSync(path.join(dDir, 'config.json'), JSON.stringify({
+      apiKey: 'k-test',
+      baseUrl: `http://127.0.0.1:${uPort}/v1`,
+      gatewayPort: 41960,
+      tunnel: { enabled: false },
+    }), 'utf8');
+
+    const copiedItems = [];
+    globalThis.pi = {
+      plugin: { getDataPath: async () => dDir },
+      commands: { register: async () => {}, unregister: async () => {} },
+      services: { register: () => {} },
+      ui: { showToast: async () => {} },
+      clipboard: { writeText: async (t) => { copiedItems.push(t); } },
+    };
+    await plugin.onLoad();
+    await plugin._internals.startService({ log: () => {} });
+    try {
+      const engStatus = await plugin.onPanelInvoke('engine:status');
+      assert.strictEqual(engStatus.version, 'v1.3.1');
+
+      const modelsRes = await plugin.onPanelInvoke('gateway:models');
+      assert.strictEqual(modelsRes.ok, true);
+      assert.strictEqual(modelsRes.count, 2);
+      assert.deepStrictEqual(modelsRes.models.map((m) => m.id), ['glm-5.3', 'kimi-k3']);
+
+      const copyRes = await plugin.onPanelInvoke('clipboard:copy', { text: 'http://127.0.0.1:41960/v1' });
+      assert.strictEqual(copyRes.ok, true);
+      assert.strictEqual(copiedItems[0], 'http://127.0.0.1:41960/v1');
+
+      const view = await plugin.onPanelInvoke('config:read');
+      assert.ok(view.livePort >= 41960 && view.livePort <= 41965);
+    } finally {
+      await plugin.onUnload();
+      fakeUpstream.close();
+    }
   });
 
   const failed = results.filter((r) => !r.ok);

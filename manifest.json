@@ -2,12 +2,13 @@
   "schemaVersion": 1,
   "id": "local.zhixiaohang-guard",
   "name": "南航智小航守护网关",
-  "version": "1.3.1",
-  "description": "南航智小航（https://token.nuaa.edu.cn/v1）专属本地守护网关：彻底无视系统代理（启动即清除 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY 并自建直连 Agent），按需拉起私有 zju-connect EasyConnect 隧道（默认不启动，探测到校外才启动，闲置 20 分钟自动关闭），检测官方 Sangfor 虚拟网卡并用 localAddress 绑定发包，28 RPM 滑动窗口排队限流，校外 HTML/乱码响应拦截净化，429 冷却耐心重试与空流自动重试，同时转发 /v1/chat/completions 与 /v1/responses。",
+  "version": "1.4.0",
+  "description": "南航智小航（https://token.nuaa.edu.cn/v1）专属本地守护网关：无视系统代理并自建直连/隧道保活连接池，校外按需拉起私有 zju-connect 隧道（支持数据目录持久化、一键下载 SHA-256 校验、崩溃残留进程自清理与 ECONNRESET 断流自愈），避免上游 5xx 误判校外横跳，28 RPM 滑动窗口排队限流、429 冷却与空流自动重试，内置三步走配置面板与右边栏视图，同时转发 /v1/chat/completions 与 /v1/responses。",
   "main": "main.js",
   "permissions": [
     "background.service",
-    "ui.panel"
+    "ui.panel",
+    "ui.view"
   ],
   "ui": {
     "panel": "renderer/config.html",
@@ -30,6 +31,14 @@
       {
         "id": "zhixiaohang-gateway",
         "label": "智小航本地守护网关"
+      }
+    ],
+    "views": [
+      {
+        "id": "zhixiaohang-panel",
+        "title": "智小航 · 配置",
+        "entry": "renderer/config.html",
+        "icon": "sparkles"
       }
     ],
     "commands": [

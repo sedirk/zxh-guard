@@ -1,5 +1,16 @@
 # 变更记录
 
+## 1.4.0
+
+- **网关与隧道链路加固**：
+  - 修复校内上游临时返回 5xx（如 Nginx 502/504）时探测误判校外而拉起 `zju-connect` 的横跳问题。
+  - `ConnectTunnelAgent` 增加 TCP `keepAlive`（15s）与闲置 25s 主动驱逐，配合网关 `ECONNRESET` / 管道断开自动淘汰死连接池或重连隧道重试一次。
+  - 新增 `SHUTDOWN (cmd 0x08)`、端口占用、认证失败的人类可读故障提示，以及 Clash/Sing-box TUN 虚拟网卡分流提醒（仅诊断提示，绝不修改用户网络配置）。
+- **融合 `antigravity-acp` 运行时与三步走体验**：
+  - 支持 `zju-connect v1.3.1` 数据目录持久化（`<dataPath>/runtime/zju-connect.exe`），升级 `slim` 包不再丢失引擎；面板内置一键官方源下载与固定 SHA-256 校验。
+  - 启动时仅清理插件自身记录的崩溃残留隧道进程，绝不触碰独立托盘 `zju-connect.exe`。
+  - 全新「三步走」配置面板与右边栏快捷视图（`ui.view`），内置实时上游模型列表拉取、最近请求观测，以及基于原生无 BOM `UTF-16LE` `clip.exe` 的后端免权限一键复制（彻底解决面板内点击「复制端点」或模型 ID 无效的问题）。
+
 ## 1.3.1
 
 - **复用外部 zju-connect 时不再死守 ready**：`external=true` 的隧道没有子进程可监听 `exit`，

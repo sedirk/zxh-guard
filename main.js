@@ -11,15 +11,23 @@
  */
 
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 
 const { loadConfig } = require('./lib/config');
-const { scrubProxyEnv, detectSangforInterface } = require('./lib/net-isolate');
+const { scrubProxyEnv, detectSangforInterface, detectTunInterfaces } = require('./lib/net-isolate');
 const { TunnelManager } = require('./lib/tunnel');
 const { createGateway } = require('./lib/gateway');
 const transport = require('./lib/transport');
 const configAdmin = require('./lib/config-admin');
-
+const {
+  seedPersistedEngine,
+  createEngineManager,
+  updateTrackedPid,
+  reapTrackedOrphans,
+  writeClipboardText,
+  readWindowsSystemProxy,
+} = require('./lib/engine');
 const SERVICE_ID = 'zhixiaohang-gateway';
 const COMMANDS = {
   status: 'zhixiaohang.status',
@@ -41,6 +49,45 @@ let gateway = null;
 let log = () => {};
 let proxyEnvRemoved = [];
 
+
+const engineManager = createEngineManager({
+  getDataPath: () => dataPath,
+  getPackageRoot: () => packageRoot,
+  getConfig: () => config,
+  stopTunnels: async (reason) => {
+    if (browseTunnel) { try { await browseTunnel.stop(reason); } catch { /* ignore */ } }
+    if (tunnel) { try { await tunnel.stop(reason); } catch { /* ignore */ } }
+  },
+  log: (message) => log(message),
+});
+
+function fetchGatewayJson(port, reqPath, timeoutMs = 25_000) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({
+      host: '127.0.0.1',
+      port,
+      path: reqPath,
+      headers: { Accept: 'application/json' },
+    }, (res) => {
+      const chunks = [];
+      let total = 0;
+      res.on('data', (chunk) => {
+        total += chunk.length;
+        if (total <= 4 * 1024 * 1024) chunks.push(chunk);
+      });
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try { json = JSON.parse(raw); } catch { /* non-json */ }
+        resolve({ status: res.statusCode || 0, json, text: raw });
+      });
+    });
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`请求本地网关超时（${Math.round(timeoutMs / 1000)}s）`));
+    });
+    req.on('error', reject);
+  });
+}
 function writeLogLine(message) {
   const line = `[${new Date().toISOString()}] ${message}`;
   try { console.log(`[zhixiaohang-guard] ${message}`); } catch { /* console 可能不可用 */ }
@@ -116,9 +163,11 @@ function getBrowseTunnel() {
   const b = browseSettings();
   browseTunnel = new TunnelManager({
     packageRoot,
+    dataPath,
     getConfig: () => config,
     log,
     probeHost: b.probeHost,
+    onPidChange: (pid) => updateTrackedPid(dataPath, 'browse', pid),
     overrides: {
       enabled: !(config && config.campusClient && config.campusClient.enabled === false),
       skipDomainResource: false,   // 浏览模式：让 nuaa.edu.cn 全站走 RVPN
@@ -220,8 +269,10 @@ async function startService({ log: providedLog } = {}) {
 
   tunnel = tunnel || new TunnelManager({
     packageRoot,
+    dataPath,
     getConfig: () => config,
     log,
+    onPidChange: (pid) => updateTrackedPid(dataPath, 'api', pid),
   });
 
   gateway = createGateway({
@@ -275,7 +326,7 @@ function describeRoute() {
     : '尚未探测';
   return `${route} · ${probe} · ${nic}`;
 }
-function providerConfigText(port) {
+function resolveActiveGatewayPort(port) {
   let livePort = 0;
   try {
     if (gateway && typeof gateway.statusSnapshot === 'function') {
@@ -284,16 +335,20 @@ function providerConfigText(port) {
   } catch { /* 网关未启动时使用配置端口 */ }
   const explicit = Number(port) > 0 ? Number(port) : 0;
   const configured = config && Number(config.gatewayPort) > 0 ? Number(config.gatewayPort) : 41900;
-  const chosen = explicit || livePort || configured;
+  return explicit || livePort || configured;
+}
+
+function providerConfigText(port) {
+  const chosen = resolveActiveGatewayPort(port);
   return [
     'PI-Desktop 可编辑兼容服务',
     '名称: 智小航（可编辑）',
     `Base URL: http://127.0.0.1:${chosen}/v1`,
-    'API 风格: Chat Completions',
+    'API 风格: OpenAI Responses / Chat Completions',
     '认证: 无 API Key（留空/免密钥）',
-    '模型示例: deepseek-flash, deepseek-v4.1-flash, glm-5.3, kimi-k3',
+    '模型示例: deepseek-v4-pro-0813, deepseek-v4.1-flash, glm-5.3, kimi-k3, kimi-k2.7-code, minimax-m3',
     '',
-    '设置 → AI 服务 → 添加服务 → 自定义端点；粘贴 Base URL，认证留空，然后获取模型列表。',
+    '设置 → 模型 → 添加服务 → 自定义端点；粘贴 Base URL，认证留空，点击获取列表并保存。',
     '模型高级里可改上下文窗口、最大输出、推理档位和“发送 reasoning_effort”。',
     '插件不再提供只读模型；若仍看到旧的“南航智小航”，请停用它。',
   ].join('\n');
@@ -358,21 +413,19 @@ function registerCommands() {
     category: 'AI',
     keywords: ['zhixiaohang', '智小航', 'provider', '服务', '模型', '上下文', '推理'],
     run: async () => {
-      const text = providerConfigText();
-      try {
-        if (!pi.clipboard || typeof pi.clipboard.writeText !== 'function') {
-          throw new Error('clipboard unavailable');
-        }
-        await pi.clipboard.writeText(text);
+      const chosen = resolveActiveGatewayPort();
+      const text = providerConfigText(chosen);
+      const copied = await writeClipboardText(text, { pi });
+      if (copied.ok) {
         await toast(
-          '智小航: 已复制兼容服务配置。请在 设置 → AI 服务 → 添加服务 → 自定义端点 中粘贴，认证留空。',
+          `智小航: 已复制兼容服务配置（http://127.0.0.1:${chosen}/v1）。请在 设置 → 模型 → 添加服务 → 自定义端点 中粘贴，认证留空。`,
           'info',
         );
-      } catch (error) {
-        log(`显示兼容服务配置：剪贴板不可用（${(error && error.message) || 'unknown'}）`);
-        await toast('智小航: 剪贴板不可用，配置如下。', 'warning');
-        await toast(text.replace(/\n/g, ' | '), 'info');
+        return;
       }
+      log(`显示兼容服务配置：剪贴板不可用（${copied.error || 'unknown'}）`);
+      await toast('智小航: 剪贴板不可用，配置如下。', 'warning');
+      await toast(text.replace(/\n/g, ' | '), 'info');
     },
   });
 
@@ -446,7 +499,11 @@ function unregisterCommands() {
 
 async function onPanelInvoke(channel, payload) {
   if (channel === 'config:read') {
-    return configAdmin.readPanel({ packageRoot, dataPath, load: () => config });
+    const view = configAdmin.readPanel({ packageRoot, dataPath, load: () => config });
+    return {
+      ...view,
+      livePort: gateway ? (Number(gateway.statusSnapshot().port) || 0) : 0,
+    };
   }
   if (channel === 'config:write') {
     const result = configAdmin.savePanel({ packageRoot, dataPath }, payload || {});
@@ -464,18 +521,157 @@ async function onPanelInvoke(channel, payload) {
     }
   }
   if (channel === 'gateway:status') {
-    if (!gateway) return { running: false };
+    if (!gateway) {
+      return {
+        running: false,
+        configuredPort: config ? config.gatewayPort : 41900,
+        tunInterfaces: detectTunInterfaces(),
+        proxyEnvRemoved,
+      };
+    }
     const snap = gateway.statusSnapshot();
+    const t = snap.tunnel || {};
     return {
       running: true,
       port: snap.port,
       rpm: snap.rateLimit.rpm,
+      waiting: snap.rateLimit.waiting,
       lastRoute: snap.lastRoute,
       lastError: snap.lastError,
+      lastProbe: snap.lastProbe,
       apiKeyPresent: snap.apiKeyPresent,
       credentialsPresent: snap.credentialsPresent,
-      tunnel: { state: snap.tunnel ? snap.tunnel.state : 'unknown', pid: snap.tunnel ? snap.tunnel.pid : null },
+      vpnInterface: snap.vpnInterface,
+      tunInterfaces: snap.tunInterfaces || [],
+      proxyEnvRemoved,
+      counters: snap.counters,
+      recentRequests: snap.recentRequests || [],
+      tunnel: {
+        state: t.state || 'unknown',
+        pid: t.pid || null,
+        external: Boolean(t.external),
+        lastError: t.lastError || '',
+        hint: t.hint || '',
+        idleTimeoutMs: t.idleTimeoutMs || 0,
+      },
+      browseVpn: browseTunnel ? browseTunnel.status() : { state: 'stopped', pid: null },
     };
+  }
+  if (channel === 'engine:status') {
+    return {
+      ...engineManager.status(tunnel ? tunnel.status() : null),
+      systemProxy: readWindowsSystemProxy(),
+    };
+  }
+  if (channel === 'engine:install') {
+    return engineManager.startInstall();
+  }
+  if (channel === 'engine:cleanup') {
+    return engineManager.cleanupPersisted();
+  }
+  if (channel === 'tunnel:control') {
+    const action = (payload && payload.action) || 'status';
+    if (!tunnel && config) {
+      tunnel = new TunnelManager({
+        packageRoot,
+        dataPath,
+        getConfig: () => config,
+        log,
+        onPidChange: (pid) => updateTrackedPid(dataPath, 'api', pid),
+      });
+    }
+    if (!tunnel) return { ok: false, error: '隧道管理器尚未初始化' };
+    if (action === 'stop') {
+      await tunnel.stop('panel manual stop');
+      if (gateway) gateway.resetAgents();
+      return { ok: true, tunnel: tunnel.status() };
+    }
+    if (action === 'restart' || action === 'start') {
+      if (action === 'restart') await tunnel.stop('panel manual restart');
+      if (gateway) gateway.resetAgents();
+      const ok = await tunnel.ensureReady('panel manual start');
+      const st = tunnel.status();
+      return { ok, tunnel: st, error: ok ? '' : (st.hint || st.lastError || '隧道启动失败') };
+    }
+    return { ok: true, tunnel: tunnel.status() };
+  }
+  if (channel === 'gateway:probe') {
+    if (!config) reloadConfig();
+    if (gateway) gateway.resetAgents();
+    const nic = detectSangforInterface(config.vpnInterface);
+    const tunList = detectTunInterfaces();
+    const direct = await transport.probeEndpoint({
+      baseUrl: config.baseUrl,
+      apiKey: config.apiKey,
+      timeoutMs: config.probe.timeoutMs,
+      agent: transport.createDirectAgent({ localAddress: nic ? nic.address : null }),
+    });
+    let tunnelResult = { attempted: false, ok: false, state: tunnel ? tunnel.status().state : 'stopped', hint: '', lastError: '' };
+    const serverReachable5xx = Boolean(direct.serverError);
+    if (!direct.ok && !serverReachable5xx && config.tunnel.enabled) {
+      if (!tunnel) {
+        tunnel = new TunnelManager({
+          packageRoot,
+          dataPath,
+          getConfig: () => config,
+          log,
+          onPidChange: (pid) => updateTrackedPid(dataPath, 'api', pid),
+        });
+      }
+      if (config.studentId && config.password) {
+        const ok = await tunnel.ensureReady('panel probe');
+        const st = tunnel.status();
+        tunnelResult = { attempted: true, ok, state: st.state, pid: st.pid, external: st.external, hint: st.hint || '', lastError: st.lastError || '' };
+      } else {
+        tunnelResult = { attempted: false, ok: false, state: tunnel.status().state, hint: '当前不在校园网内，需填写学号与校园网密码后才能自动拉起隧道。', lastError: '缺少学号或密码' };
+      }
+    }
+    return {
+      ok: Boolean(direct.ok || tunnelResult.ok),
+      direct,
+      serverReachable5xx,
+      vpnInterface: nic ? { name: nic.name, address: nic.address } : null,
+      tunInterfaces: tunList,
+      tunnel: tunnelResult,
+      apiKeyPresent: Boolean(config.apiKey),
+      credentialsPresent: Boolean(config.studentId && config.password),
+    };
+  }
+  if (channel === 'gateway:models') {
+    if (!gateway) return { ok: false, error: '本地守护网关尚未启动' };
+    const port = Number(gateway.statusSnapshot().port) || 0;
+    if (!port) return { ok: false, error: '本地守护网关尚未监听端口' };
+    try {
+      const res = await fetchGatewayJson(port, '/v1/models', 30_000);
+      if (res.status !== 200 || !res.json || !Array.isArray(res.json.data)) {
+        const errMsg = (res.json && res.json.error && res.json.error.message) || res.text.slice(0, 240) || `HTTP ${res.status}`;
+        return { ok: false, status: res.status, error: errMsg };
+      }
+      const models = res.json.data
+        .filter((item) => item && typeof item.id === 'string')
+        .map((item) => {
+          const info = (item && item.model_info) || {};
+          return {
+            id: item.id,
+            displayName: info.display_name || item.id,
+            vendor: info.vendor || item.owned_by || '',
+            contextWindow: Number(info.context_window) || 0,
+          };
+        });
+      return { ok: true, status: 200, count: models.length, models };
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error).slice(0, 240) };
+    }
+  }
+  if (channel === 'clipboard:copy') {
+    const text = payload && typeof payload.text === 'string' ? payload.text : '';
+    return writeClipboardText(text, { pi });
+  }
+  if (channel === 'clipboard:provider-config') {
+    const port = payload && payload.port ? payload.port : undefined;
+    const text = providerConfigText(port);
+    const res = await writeClipboardText(text, { pi });
+    return { ...res, text };
   }
   throw Object.assign(new Error(`未知的面板通道: ${channel}`), { code: 'UNSUPPORTED' });
 }
@@ -500,9 +696,12 @@ module.exports = {
         if (dataPath) fs.mkdirSync(dataPath, { recursive: true });
       }
     } catch { dataPath = ''; }
+    if (dataPath) {
+      try { reapTrackedOrphans({ dataPath, activePids: [], log }); } catch { /* ignore */ }
+      try { seedPersistedEngine({ packageRoot, dataPath, log }); } catch { /* ignore */ }
+    }
 
     reloadConfig();
-
     pi.services.register({
       id: SERVICE_ID,
       start: (context) => startService(context),
@@ -527,6 +726,7 @@ module.exports = {
     get gateway() { return gateway; },
     get tunnel() { return tunnel; },
     get proxyEnvRemoved() { return proxyEnvRemoved; },
+    get engineManager() { return engineManager; },
     setGateway: (value) => { gateway = value; },
     setTunnel: (value) => { tunnel = value; },
     setConfig: (value) => { config = value; },
