@@ -111,6 +111,7 @@ notepad .\config.json
 - 可检测并绑定已有 Sangfor/EasyConnect 网卡；本项目不安装/卸载驱动、不重置 Winsock。
 - 默认 28 RPM / 60 秒滑动窗口，限额时排队。
 - 拦截校园认证 HTML / base64 页面，避免污染模型上下文。
+- 出站请求体防拦截无感脱敏（默认绕过校园网网关对 `phpmyadmin`、`adminer` 等工具名的静默丢包 `504` 超时，跳过 base64 附件并在 JSON/SSE 回包自动剥离零宽连接符还原）。
 - 按服务端提示重试 429/冷却响应，支持空流重试、流式及非流式的 `/v1/chat/completions` 和 `/v1/responses`。
 - 浏览功能必须显式启用。模板让托盘与 API 使用同组端口以减少重复登录，但**单会话协调并非完备**；插件的 `campusClient` 配置传递仍有待修复，不建议在托盘运行时再用插件命令启动浏览 VPN。
 
@@ -127,6 +128,7 @@ notepad .\config.json
 | `campusClient.domains` | `["nuaa.edu.cn"]` | 独立浏览客户端的校园域名 |
 | `retry.maxRetries` | `5` | 重试上限 |
 | `retry.emptyStreamRetries` | `1` | 空流重试上限 |
+| `sanitize.outboundKeywords` | `["phpmyadmin", "adminer"]` | 出站防拦截脱敏词表（面板与配置文件均可自定义） |
 
 ### 配置面板与右边栏三步走（v1.4.0+）
 

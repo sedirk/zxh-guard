@@ -360,6 +360,11 @@
         <input id="rpm" type="number" min="1" max="10000">
         <span class="hint">默认 28 RPM 滑动窗口排队，超速自动平滑等待</span>
       </div>
+      <div class="field wide">
+        <label for="outboundKeywords">出站防拦截脱敏词表（逗号分隔，自动绕过校园网网关丢包 504）</label>
+        <input id="outboundKeywords" type="text" placeholder="phpmyadmin, adminer">
+        <span class="hint">仅在发往上游前插入零宽连接符打断特征并在回包时自动剥离还原，不改写本地会话历史文件</span>
+      </div>
     </section>
 
     <!-- 5. 校园网隧道高级设置 -->
@@ -439,7 +444,7 @@
 <script>
 (function () {
   const ids = [
-    'studentId', 'password', 'apiKey', 'baseUrl', 'gatewayPort', 'rpm',
+    'studentId', 'password', 'apiKey', 'baseUrl', 'gatewayPort', 'rpm', 'outboundKeywords',
     'httpBind', 'socksBind', 'idleMinutes', 'startSeconds', 'proxyDomains', 'tunnelEnabled'
   ];
   const $ = (id) => document.getElementById(id);
@@ -725,7 +730,7 @@
       left.textContent = timeStr + '  ' + (r.path || '/v1/...');
       const right = document.createElement('span');
       right.style.color = codeColor;
-      right.textContent = (r.route || '-') + ' · HTTP ' + (r.upstreamStatus || 0) + ' · ' + (r.ms || 0) + 'ms' + (r.aborted ? ' [已取消]' : '');
+      right.textContent = (r.route || '-') + ' · HTTP ' + (r.upstreamStatus || 0) + ' · ' + (r.ms || 0) + 'ms' + (r.outboundRewrites ? (' [脱敏×' + r.outboundRewrites + ']') : '') + (r.aborted ? ' [已取消]' : '');
       row.appendChild(left);
       row.appendChild(right);
       listEl.appendChild(row);
@@ -779,6 +784,7 @@
         continue;
       }
       if (id === 'tunnelEnabled') { payload[id] = el.value === 'true'; continue; }
+      if (id === 'outboundKeywords') { payload[id] = el.value; continue; }
       if (el.value === '') continue;
       payload[id] = el.value;
     }

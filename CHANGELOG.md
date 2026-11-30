@@ -1,5 +1,12 @@
 # 变更记录
 
+## 1.4.1
+
+- **出站请求体防拦截无感脱敏与回包还原（修复含 `phpmyadmin` / `adminer` 会话永久 `504` 卡死）**：
+  - 针对南航校园网串联设备对明文请求体中的特定 Web 管理工具名（默认 `["phpmyadmin", "adminer"]`，大小写不敏感子串匹配）静默丢包，导致前端网关超时返回 `HTTP 504/502` 且污染会话历史后每轮重发永久卡死的问题，新增 `sanitize.rewriteOutboundPayload` 在发往上游前自动于命中词中间插入零宽词连接符 `U+2060` 打断字节特征（自动跳过并保护 `data:...;base64,...` 附件区间，未命中请求零 `JSON.parse` 开销直通）。
+  - 回包（含普通 JSON 与流式 SSE 分片跨块转义）若模型原样复述该连接符，由 `stripOutboundMarker` / `createOutboundMarkerStreamCleaner` 自动剥离还原，确保工具调用路径、代码块复制与本地 `.jsonl` 会话文件零不可见字符污染；已中毒的历史旧会话无需手改 `.jsonl` 或切换服务即可直接恢复对话。
+  - 支持在配置面板「4. 服务与限流设置」或 `config.json` 的 `sanitize.outboundKeywords` 自定义增删词表，并在 `/status` 与最近请求观测中展示 `outboundRewrites` 脱敏计数。
+
 ## 1.4.0
 
 - **网关与隧道链路加固**：

@@ -67,6 +67,11 @@
       "登录",
       "认证",
       "VPN"
+    ],
+    "outboundEnabled": true,
+    "outboundKeywords": [
+      "phpmyadmin",
+      "adminer"
     ]
   },
   "upstreamTimeoutMs": 600000

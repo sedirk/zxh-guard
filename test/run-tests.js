@@ -1150,6 +1150,124 @@ async function main() {
     }
   });
 
+  await suite('v1.4.1: 出站防拦截无感脱敏、Base64 保护、JSON/SSE 跨分片还原与面板词表读写', async () => {
+    const admin = require(path.join(root, 'lib/config-admin.js'));
+    const defaultCfg = loadConfig({ packageRoot: root });
+    assert.strictEqual(defaultCfg.sanitize.outboundEnabled, true);
+    assert.deepStrictEqual(defaultCfg.sanitize.outboundKeywords, ['phpmyadmin', 'adminer']);
+
+    // 1. 未命中请求：零拷贝原样返回同一 Buffer 引用
+    const cleanBuf = Buffer.from(JSON.stringify({ model: 'deepseek-flash', input: 'MySQL + Nginx + VPN' }), 'utf8');
+    const untouched = sanitize.rewriteOutboundPayload(cleanBuf, defaultCfg.sanitize);
+    assert.strictEqual(untouched.count, 0);
+    assert.strictEqual(untouched.body, cleanBuf, '未命中词表的请求不应触发重序列化');
+
+    // 2. 命中词表 + Unicode 转义 + Base64 附件保护（独立 data URI 与内联 data URI 均不可损坏）
+    const fakeB64 = 'data:image/png;base64,iVBORw0KGgophpmyadminAdminerAAAA==';
+    const mixedPayload = Buffer.from(
+      '{"model":"deepseek-flash","input":['
+      + '{"role":"assistant","content":[{"type":"output_text","text":"8888 面板、888 PHPMyAdmin 与 php\\u006dyadmin"}]},'
+      + `{"role":"user","content":[{"type":"input_image","image_url":"${fakeB64}"},{"type":"input_text","text":"inline ${fakeB64} and Adminer"}]}`
+      + ']}',
+      'utf8',
+    );
+    const rewritten = sanitize.rewriteOutboundPayload(mixedPayload, defaultCfg.sanitize);
+    assert.strictEqual(rewritten.count, 3);
+    assert.strictEqual(rewritten.restoreMarker, true);
+    const rewrittenRaw = rewritten.body.toString('utf8');
+    const parsedOut = JSON.parse(rewrittenRaw);
+    assert.strictEqual(parsedOut.input[1].content[0].image_url, fakeB64, '独立图片 data URI 严禁被改写');
+    assert.ok(parsedOut.input[1].content[1].text.includes(fakeB64), '内联图片 data URI 严禁被改写');
+    // 剥掉合法 base64 之后，明文里不应再残留连续 phpmyadmin / adminer
+    const withoutB64 = rewrittenRaw.split(fakeB64).join('');
+    assert.ok(!/phpmyadmin|adminer/i.test(withoutB64), '出站明文不应再含原始触发词');
+    assert.strictEqual(
+      sanitize.stripOutboundMarker(parsedOut.input[0].content[0].text),
+      '8888 面板、888 PHPMyAdmin 与 phpmyadmin',
+    );
+
+    // 3. 网关端到端（模拟校园网串联设备：见到 phpmyadmin/adminer 直接 504）
+    const strictWafUpstream = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const rawReq = Buffer.concat(chunks).toString('utf8');
+      if (/phpmyadmin|adminer/i.test(rawReq)) {
+        res.writeHead(504, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<html><head><title>504 Gateway Time-out</title></head><body>504</body></html>');
+        return;
+      }
+      if (req.method === 'GET' || !rawReq) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end('{"object":"list","data":[]}');
+        return;
+      }
+      const reqJson = JSON.parse(rawReq);
+      if (reqJson.stream) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        // 故意跨 TCP 分片拆断 \u2060 转义与原始 UTF-8 U+2060，并夹带偶反斜杠字面量 \\u2060
+        res.write('data: {"type":"response.output_text.delta","delta":"/etc/PHP\u2060MyAdmin & adm\\');
+        setTimeout(() => {
+          res.write('u2060iner keep \\\\u2060"}\n\n');
+          res.write('data: [DONE]\n\n');
+          res.end();
+        }, 15);
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        '{"id":"resp_1","output_text":"Port 888 PHP\u2060MyAdmin / adm\\u2060iner literal \\\\u2060"}',
+      );
+    });
+    await new Promise((r) => strictWafUpstream.listen(0, '127.0.0.1', r));
+    const wafPort = strictWafUpstream.address().port;
+    const gwCfg = baseConfig({
+      baseUrl: `http://127.0.0.1:${wafPort}/v1`,
+      sanitize: { ...defaultCfg.sanitize },
+    });
+    const gw = createGateway({ getConfig: () => gwCfg, log: () => {}, tunnel: stubTunnel(false) });
+    await gw.listen([0]);
+    const gwPort = gw.stats.port;
+    try {
+      // 3a. 非流式 JSON 脱敏绕过 + 回包还原
+      const r1 = await request(gwPort, {
+        path: '/v1/responses',
+        method: 'POST',
+        body: { model: 'deepseek-flash', stream: false, input: '检查 PHPMyAdmin 和 adminer 配置' },
+      });
+      assert.strictEqual(r1.status, 200, '应无感绕过校园网网关 504 拦截');
+      assert.ok(!r1.text.includes(sanitize.OUTBOUND_MARKER), '回包不应残留 U+2060');
+      const j1 = JSON.parse(r1.text);
+      assert.strictEqual(j1.output_text, 'Port 888 PHPMyAdmin / adminer literal \\u2060');
+
+      // 3b. 流式 SSE 跨分片脱敏绕过 + 回包还原
+      const r2 = await request(gwPort, {
+        path: '/v1/responses',
+        method: 'POST',
+        body: { model: 'deepseek-flash', stream: true, input: '查看 /etc/phpmyadmin 目录' },
+      });
+      assert.strictEqual(r2.status, 200);
+      assert.ok(!r2.text.includes(sanitize.OUTBOUND_MARKER));
+      assert.ok(r2.text.includes('"/etc/PHPMyAdmin & adminer keep \\\\u2060"'), `SSE 还原结果不符: ${r2.text}`);
+      assert.strictEqual(gw.statusSnapshot().counters.outboundRewrites, 2);
+    } finally {
+      gw.close();
+      strictWafUpstream.close();
+    }
+
+    // 4. 面板配置词表自定义与清空读写
+    const pDir = tempDir('outbound-kw-panel');
+    const view0 = admin.readPanel({ packageRoot: root, dataPath: pDir });
+    assert.strictEqual(view0.outboundKeywords, 'phpmyadmin, adminer');
+    const save1 = admin.savePanel({ packageRoot: root, dataPath: pDir }, { outboundKeywords: 'phpmyadmin, adminer, customdb' });
+    assert.strictEqual(save1.ok, true);
+    const view1 = admin.readPanel({ packageRoot: root, dataPath: pDir });
+    assert.strictEqual(view1.outboundKeywords, 'phpmyadmin, adminer, customdb');
+    const saveEmpty = admin.savePanel({ packageRoot: root, dataPath: pDir }, { outboundKeywords: '' });
+    assert.strictEqual(saveEmpty.ok, true);
+    const viewEmpty = admin.readPanel({ packageRoot: root, dataPath: pDir });
+    assert.strictEqual(viewEmpty.outboundKeywords, '');
+  });
+
   const failed = results.filter((r) => !r.ok);
   console.log(`\n结果: ${results.length - failed.length}/${results.length} 通过`);
   if (failed.length > 0) {
