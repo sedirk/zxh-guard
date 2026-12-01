@@ -1,6 +1,6 @@
 # 南航智小航守护网关 / 校内 VPN 托盘
 
-面向 Windows 的 PI-Desktop 插件与独立 VPN 托盘。将南航智小航 API 转为本机网关 `http://127.0.0.1:41900/v1`，支持按需 VPN、28 RPM 排队、429 重试与 HTML 拦截。
+面向 Windows 的 PI-Desktop（`>=0.24.0`）插件与独立 VPN 托盘。将南航智小航 API 转为本机网关 `http://127.0.0.1:41900/v1`，支持按需 VPN、28 RPM 排队、429 重试、出站脱敏、上游熔断共享冷却、HTML 拦截、`/v1/models` 顶层显示名与上下文窗口自动发现及 `0.24.0+` 原生会话上下文浮卡。
 
 > **实验版本**：托盘/PAC、短时断线重连及插件与托盘的单会话协调仍有已知问题，尚未完成 Chrome 和持续流量稳定性验证。请勿用于无人值守的关键任务。本项目非学校官方客户端；仅供拥有合法校园账号和访问权限的用户使用。
 
@@ -12,7 +12,7 @@
   - `*-full.piplug`：内置未修改的 zju-connect v1.3.1、完整 AGPL-3.0 文本和 v1.3.1 对应源码包；约 15.7 MB。
 
 PI-Desktop 更新会按包内容替换插件目录：slim 包会把旧 EXE 清掉，full 包会保留内置引擎。两种包都不包含真实 `config.json`。
-- Windows 10/11 x64、Windows PowerShell 5.1。插件模式需要 PI-Desktop；独立托盘不需要 PI-Desktop 或 Node.js。开发测试需要 Node.js 22+。
+- Windows 10/11 x64、Windows PowerShell 5.1。插件模式需要 **PI-Desktop `>=0.24.0`**；独立托盘不需要 PI-Desktop 或 Node.js。开发测试需要 Node.js 22+。
 
 ### 1. 下载 VPN 引擎
 

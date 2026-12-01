@@ -1463,6 +1463,78 @@ async function main() {
     assert.strictEqual(sBad.ok, false);
   });
 
+  await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
+    const gatewayLib = require(path.join(root, 'lib/gateway.js'));
+    const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+    assert.strictEqual(mf.version, '1.5.0');
+    assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
+    assert.ok(mf.permissions.includes('ui.contextCards'));
+    assert.strictEqual(mf.contributes.views[0].scope, 'global');
+    const card = mf.contributes.contextCards[0];
+    assert.strictEqual(card.id, 'zhixiaohang-guard-status');
+    assert.strictEqual(card.onAction, 'open_config');
+    assert.ok(card.title && card.title.en && card.title['zh-CN']);
+
+    // enrichModelsListPayload：自动提升 model_info.display_name 与 context_window，保留 model_info，不盲目提升 max_tokens
+    const rawModels = JSON.stringify({
+      object: 'list',
+      data: [
+        { id: 'deepseek-flash', object: 'model', owned_by: 'octafuse', model_info: { display_name: 'DeepSeek flash', context_window: 1024000, max_tokens: 1024000 } },
+        { id: 'custom-top', object: 'model', display_name: 'Keep Top', context_window: 128000, model_info: { display_name: 'Nested', context_window: 999999, max_output_tokens: 32768 } },
+      ],
+    });
+    const enriched = JSON.parse(gatewayLib.enrichModelsListPayload(rawModels));
+    assert.strictEqual(enriched.data[0].display_name, 'DeepSeek flash');
+    assert.strictEqual(enriched.data[0].context_window, 1024000);
+    assert.strictEqual(enriched.data[0].max_tokens, undefined, '不盲目提升可能等于窗口的 max_tokens');
+    assert.strictEqual(enriched.data[0].model_info.display_name, 'DeepSeek flash');
+    assert.strictEqual(enriched.data[1].display_name, 'Keep Top', '已有顶层 display_name 不被覆盖');
+    assert.strictEqual(enriched.data[1].context_window, 128000, '已有顶层 context_window 不被覆盖');
+    assert.strictEqual(enriched.data[1].max_output_tokens, 32768, '显式 max_output_tokens 可安全提升');
+    // 端到端通过网关 GET /v1/models 验证顶层提升
+    const upServer = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(rawModels);
+    });
+    await new Promise((resolve) => upServer.listen(0, '127.0.0.1', resolve));
+    const upPort = upServer.address().port;
+    const cfg = baseConfig({ baseUrl: `http://127.0.0.1:${upPort}/v1` });
+    const gw = gatewayLib.createGateway({
+      getConfig: () => cfg,
+      tunnel: stubTunnel(false),
+      log: () => {},
+    });
+    await gw.listen([0]);
+    try {
+      const res = await request(gw.stats.port, { path: '/v1/models', method: 'GET' });
+      assert.strictEqual(res.status, 200);
+      const body = JSON.parse(res.text);
+      assert.strictEqual(body.data[0].display_name, 'DeepSeek flash');
+      assert.strictEqual(body.data[0].context_window, 1024000);
+      assert.strictEqual(body.data[0].max_tokens, undefined);
+      assert.strictEqual(body.data[1].max_output_tokens, 32768);
+    } finally {
+      gw.close();
+      upServer.close();
+    }
+    // main.js 导出 onContextCardItems / onContextCardAction 并严格满足 0.24.0 契约
+    const mainMod = require(path.join(root, 'main.js'));
+    assert.strictEqual(typeof mainMod.onContextCardItems, 'function');
+    assert.strictEqual(typeof mainMod.onContextCardAction, 'function');
+    assert.deepStrictEqual(mainMod.onContextCardItems({ id: 'other', sessionId: 's1', locale: 'zh-CN' }), []);
+    const zhRows = mainMod.onContextCardItems({ id: 'zhixiaohang-guard-status', sessionId: 's1', locale: 'zh-CN' });
+    const enRows = mainMod.onContextCardItems({ id: 'zhixiaohang-guard-status', sessionId: 's1', locale: 'en' });
+    assert.ok(Array.isArray(zhRows) && zhRows.length >= 1);
+    assert.ok(Array.isArray(enRows) && enRows.length >= 1);
+    for (const row of [...zhRows, ...enRows]) {
+      assert.ok(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(row.id));
+      assert.ok(typeof row.title === 'string' && row.title.trim().length > 0 && Buffer.byteLength(row.title, 'utf8') <= 256);
+      if ('detail' in row) assert.ok(typeof row.detail === 'string' && Buffer.byteLength(row.detail, 'utf8') <= 1024);
+      if ('status' in row) assert.ok(['running', 'completed', 'failed', 'idle'].includes(row.status));
+      if ('onSelect' in row) assert.ok(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(row.onSelect));
+    }
+  });
+
   const failed = results.filter((r) => !r.ok);
   console.log(`\n结果: ${results.length - failed.length}/${results.length} 通过`);
   if (failed.length > 0) {

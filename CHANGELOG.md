@@ -1,5 +1,12 @@
 # 变更记录
 
+## 1.5.0
+
+- **全面拥抱 PI-Desktop `0.24.0` 正式版（最低宿主版本提升至 `>=0.24.0`）**：
+  - **接入 `0.24.0` 原生会话上下文浮卡与全局视图作用域（`manifest.json` + `main.js`，对齐 PR `#2648` / `#2650`）**：新增 `ui.contextCards` 权限与 `zhixiaohang-guard-status` 上下文卡片（导出 `onContextCardItems` / `onContextCardAction`），在对话右上角原生浮卡中一键直览网关运行态、当前路由与 RPM 排队、上游熔断冷却倒计时/守护计数、私有隧道状态及最近请求，点选直达配置面板；右边栏配置视图显式声明 `scope: "global"`，跨项目/跨会话保持常驻不丢失。
+  - **`/v1/models` 顶层元数据自动提升（`lib/gateway.js`，对齐 PR `#2484` 与 `reportedContextWindow` 发现）**：上游智小航将 `display_name` 与 `context_window` 嵌套在 `model_info` 字段内，网关在透传 `GET /v1/models` 200 响应时自动按需提升至顶层（保留原 `model_info` 完整不变，且不盲目提升等于 `context_window` 的 `max_tokens`），让 PI-Desktop `0.24.0+` 添加自定义端点时零手动配置即可自动识别模型中文/规范显示名与真实上下文窗口。
+  - 包含 `1.4.2` 的全部上游熔断器全局共享冷却闸门与保守超长输入本地保护能力。
+
 ## 1.4.2
 
 - **上游熔断器全局共享冷却闸门（修复触发熔断后 5–17s 内小请求反复撞墙续期）**：

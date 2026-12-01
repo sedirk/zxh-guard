@@ -678,8 +678,139 @@ async function onPanelInvoke(channel, payload) {
   throw Object.assign(new Error(`未知的面板通道: ${channel}`), { code: 'UNSUPPORTED' });
 }
 
+// ---------------------------------------------------------------- 0.24.0 原生会话上下文卡片
+
+const CONTEXT_CARD_ID = 'zhixiaohang-guard-status';
+
+function isZhLocale(locale) {
+  return !locale || /^zh\b/i.test(String(locale));
+}
+
+function clampCardText(value, maxBytes) {
+  const clean = String(value || '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
+  if (Buffer.byteLength(clean, 'utf8') <= maxBytes) return clean;
+  let out = clean;
+  while (out.length > 1 && Buffer.byteLength(`${out}…`, 'utf8') > maxBytes) {
+    out = out.slice(0, -1);
+  }
+  return `${out}…`;
+}
+
+function onContextCardItems(input) {
+  if (!input || input.id !== CONTEXT_CARD_ID) return [];
+  const zh = isZhLocale(input.locale);
+  const rows = [];
+  const snap = gateway ? gateway.statusSnapshot() : null;
+
+  if (!snap || !snap.listening) {
+    rows.push({
+      id: 'gateway',
+      title: zh ? '智小航网关未启动' : 'ZXH gateway stopped',
+      detail: zh ? '点击打开配置面板检查凭据与服务状态' : 'Open config panel to check credentials and service status',
+      status: 'idle',
+      onSelect: 'open_config',
+    });
+  } else if (!snap.apiKeyPresent) {
+    rows.push({
+      id: 'gateway',
+      title: zh ? `网关待配置 :${snap.port}` : `Gateway needs API key :${snap.port}`,
+      detail: zh ? '缺少智小航 API Key · 点击打开配置面板填写' : 'Missing API key · Open config panel to configure',
+      status: 'failed',
+      onSelect: 'open_config',
+    });
+  } else {
+    const rl = snap.rateLimit || {};
+    const routeLabel = snap.lastRoute
+      ? (snap.lastRoute === 'tunnel' ? (zh ? '私有隧道' : 'Tunnel') : (zh ? '校园直连' : 'Direct'))
+      : (zh ? '按需选路' : 'Auto route');
+    rows.push({
+      id: 'gateway',
+      title: zh ? `网关运行中 :${snap.port}` : `Gateway active :${snap.port}`,
+      detail: zh
+        ? `${routeLabel} · 限流 ${rl.admitted || 0}/${rl.rpm || 28} RPM${rl.waiting ? `（排队 ${rl.waiting}）` : ''} · 累计 ${snap.counters?.requests || 0} 请求`
+        : `${routeLabel} · ${rl.admitted || 0}/${rl.rpm || 28} RPM${rl.waiting ? ` (${rl.waiting} queued)` : ''} · ${snap.counters?.requests || 0} req(s)`,
+      status: rl.waiting > 0 ? 'running' : 'completed',
+      onSelect: 'open_config',
+    });
+  }
+
+  if (snap) {
+    const cb = snap.circuitBreaker || {};
+    const counters = snap.counters || {};
+    if (cb.open) {
+      const sec = Math.max(1, Math.ceil((cb.remainingMs || 0) / 1000));
+      rows.push({
+        id: 'circuit',
+        title: zh ? `上游熔断冷却中 · ${sec}s` : `Upstream circuit cooldown · ${sec}s`,
+        detail: zh
+          ? `${cb.code || cb.type || 'circuit_open'} · 共享等待 ${counters.circuitWaits || 0} 次 · 超限拦截 ${counters.inputTooLongBlocked || 0} 次`
+          : `${cb.code || cb.type || 'circuit_open'} · ${counters.circuitWaits || 0} wait(s) · ${counters.inputTooLongBlocked || 0} length block(s)`,
+        status: 'running',
+        onSelect: 'open_config',
+      });
+    } else if ((counters.outboundRewrites || 0) > 0 || (counters.circuitWaits || 0) > 0 || (counters.inputTooLongBlocked || 0) > 0 || (counters.retries429 || 0) > 0) {
+      rows.push({
+        id: 'guard',
+        title: zh ? '守护拦截与冷却统计' : 'Guard & cooldown counters',
+        detail: zh
+          ? `脱敏 ${counters.outboundRewrites || 0} · 熔断等待 ${counters.circuitWaits || 0} · 超限拦截 ${counters.inputTooLongBlocked || 0} · 429 重试 ${counters.retries429 || 0}`
+          : `Rewrite ${counters.outboundRewrites || 0} · Circuit wait ${counters.circuitWaits || 0} · Length block ${counters.inputTooLongBlocked || 0} · 429 retry ${counters.retries429 || 0}`,
+        status: 'completed',
+        onSelect: 'open_config',
+      });
+    }
+
+    const t = snap.tunnel;
+    if (t) {
+      const stateMapZh = { ready: '隧道就绪', starting: '隧道启动中', stopped: '按需待机', error: '隧道异常' };
+      const stateMapEn = { ready: 'Tunnel ready', starting: 'Tunnel starting', stopped: 'Tunnel standby', error: 'Tunnel error' };
+      const statusVal = t.state === 'ready' ? 'completed' : t.state === 'starting' ? 'running' : t.state === 'error' ? 'failed' : 'idle';
+      rows.push({
+        id: 'tunnel',
+        title: zh ? (stateMapZh[t.state] || `隧道: ${t.state}`) : (stateMapEn[t.state] || `Tunnel: ${t.state}`),
+        detail: t.hint || t.lastError || (t.external
+          ? (zh ? '复用外部 zju-connect 实例' : 'Reusing external zju-connect')
+          : (zh ? '校外自动按需拉起，校内直连零占用' : 'On-demand off-campus; direct on-campus')),
+        status: statusVal,
+        onSelect: 'open_config',
+      });
+    }
+
+    if (snap.lastRequest) {
+      const lr = snap.lastRequest;
+      const ok = !lr.upstreamStatus || (lr.upstreamStatus >= 200 && lr.upstreamStatus < 400);
+      rows.push({
+        id: 'last-request',
+        title: zh ? `最近请求 · HTTP ${lr.upstreamStatus || '-'}` : `Latest request · HTTP ${lr.upstreamStatus || '-'}`,
+        detail: `${lr.path || '/v1'} · ${lr.route || 'auto'}${Number.isFinite(lr.ms) ? ` · ${lr.ms}ms` : ''}`,
+        status: ok ? 'completed' : 'failed',
+        onSelect: 'open_config',
+      });
+    }
+  }
+
+  return rows.map((row) => ({
+    id: row.id,
+    title: clampCardText(row.title, 256),
+    ...(row.detail ? { detail: clampCardText(row.detail, 1024) } : {}),
+    ...(row.status ? { status: row.status } : {}),
+    ...(row.onSelect ? { onSelect: row.onSelect } : {}),
+  }));
+}
+
+async function onContextCardAction(input) {
+  if (!input || input.id !== CONTEXT_CARD_ID) return;
+  if (input.action === 'open_config') {
+    if (pi && pi.ui && typeof pi.ui.openPanel === 'function') {
+      await pi.ui.openPanel({ title: '智小航 · 配置' });
+    }
+  }
+}
+
 module.exports = {
   onPanelInvoke,
+  onContextCardItems,
+  onContextCardAction,
   async onLoad() {
     pi = globalThis.pi;
     if (!pi) throw new Error('宿主 plugin API 不可用：onLoad 之前应当存在全局 pi');
