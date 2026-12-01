@@ -48,7 +48,10 @@
     "maxDelayMs": 300000,
     "emptyStreamRetries": 1,
     "hintlessBackoff": false,
-    "hintlessBaseDelayMs": 5000
+    "hintlessBaseDelayMs": 5000,
+    "circuitBreakerEnabled": true,
+    "circuitMaxRetries": 1,
+    "circuitPaddingMs": 250
   },
   "sanitize": {
     "enabled": true,
@@ -72,7 +75,8 @@
     "outboundKeywords": [
       "phpmyadmin",
       "adminer"
-    ]
+    ],
+    "maxInputTokens": 1048576
   },
   "upstreamTimeoutMs": 600000
 }

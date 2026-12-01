@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "local.zhixiaohang-guard",
   "name": "南航智小航守护网关",
-  "version": "1.4.1",
-  "description": "南航智小航（https://token.nuaa.edu.cn/v1）专属本地守护网关：无视系统代理并自建直连/隧道保活连接池，校外按需拉起私有 zju-connect 隧道（支持数据目录持久化、一键下载 SHA-256 校验、崩溃残留进程自清理与 ECONNRESET 断流自愈），内置出站防拦截脱敏（绕过校园网网关对 phpmyadmin/adminer 等词汇的丢包 504 卡死并回包无损还原），避免上游 5xx 误判校外横跳，28 RPM 滑动窗口排队限流、429 冷却与空流自动重试，内置三步走配置面板与右边栏视图，同时转发 /v1/chat/completions 与 /v1/responses。",
+  "version": "1.4.2",
+  "description": "南航智小航（https://token.nuaa.edu.cn/v1）专属本地守护网关：无视系统代理并自建直连/隧道保活连接池，校外按需拉起私有 zju-connect 隧道（支持数据目录持久化、一键下载 SHA-256 校验、崩溃残留进程自清理与 ECONNRESET 断流自愈），内置出站防拦截脱敏（绕过校园网网关对 phpmyadmin/adminer 等词汇的丢包 504 卡死并回包无损还原）、上游熔断器全局共享冷却闸门（识别 400/502/429/503 circuit_open 与 blocked_until/retry_after_seconds 协同冷却防撞墙续期）与保守超长输入本地拦截，避免上游 5xx 误判校外横跳，28 RPM 滑动窗口排队限流与空流自动重试，内置三步走配置面板与右边栏视图，同时转发 /v1/chat/completions 与 /v1/responses。",
   "main": "main.js",
   "permissions": [
     "background.service",

@@ -364,11 +364,13 @@ function registerCommands() {
       if (!gateway) { await toast('智小航: 网关未启动', 'warning'); return; }
       const snapshot = gateway.statusSnapshot();
       const t = snapshot.tunnel || {};
+      const cb = snapshot.circuitBreaker || {};
+      const cbText = cb.open ? ` · 熔断冷却剩余 ${Math.ceil((cb.remainingMs || 0) / 1000)}s` : '';
       await toast(
-        `智小航网关 127.0.0.1:${snapshot.port} · 限流 ${snapshot.rateLimit.rpm}RPM（排队 ${snapshot.rateLimit.waiting}）\n`
+        `智小航网关 127.0.0.1:${snapshot.port} · 限流 ${snapshot.rateLimit.rpm}RPM（排队 ${snapshot.rateLimit.waiting}）${cbText}\n`
         + `隧道 ${t.state}${t.pid ? ` (pid ${t.pid})` : ''}${t.external ? ' [复用外部实例]' : ''} · 闲置 ${Math.round((t.idleTimeoutMs || 0) / 60000)} 分钟自动关闭\n`
         + `${describeRoute()}\n`
-        + `请求 ${snapshot.counters.requests} · 出站脱敏 ${snapshot.counters.outboundRewrites || 0} · 净化 ${snapshot.counters.sanitized} · 429 重试 ${snapshot.counters.retries429} · 空流重试 ${snapshot.counters.emptyStreamRetries}\n`
+        + `请求 ${snapshot.counters.requests} · 脱敏 ${snapshot.counters.outboundRewrites || 0} · 熔断等待 ${snapshot.counters.circuitWaits || 0} · 超限拦截 ${snapshot.counters.inputTooLongBlocked || 0} · 净化 ${snapshot.counters.sanitized} · 429 重试 ${snapshot.counters.retries429}\n`
         + `代理环境变量已清除 ${proxyEnvRemoved.length} 个${snapshot.apiKeyPresent ? '' : ' · apiKey 未填写'}`
         + `${snapshot.lastError ? `\n最近错误: ${String(snapshot.lastError).slice(0, 160)}` : ''}`,
         snapshot.apiKeyPresent ? 'info' : 'warning',

@@ -126,9 +126,12 @@ notepad .\config.json
 | `tunnel.idleTimeoutMs` | `1200000` | API 隧道闲置关闭时间 |
 | `tunnel.bindInterface` | 空 | 可选物理接口绑定 |
 | `campusClient.domains` | `["nuaa.edu.cn"]` | 独立浏览客户端的校园域名 |
-| `retry.maxRetries` | `5` | 重试上限 |
+| `retry.maxRetries` | `5` | 429/503 容量冷却重试上限 |
+| `retry.circuitBreakerEnabled` | `true` | 是否启用上游熔断器全局共享冷却闸门（识别 `400/502/429/503` `circuit_open` / `blocked_until`） |
+| `retry.circuitMaxRetries` | `1` | 熔断冷却结束后单请求最多自动重发次数（防自身超限死循环） |
 | `retry.emptyStreamRetries` | `1` | 空流重试上限 |
 | `sanitize.outboundKeywords` | `["phpmyadmin", "adminer"]` | 出站防拦截脱敏词表（面板与配置文件均可自定义） |
+| `sanitize.maxInputTokens` | `1048576` | 本地超长输入保护上限（极保守下界估算，跳过图片 Base64；填 `0` 关闭） |
 
 ### 配置面板与右边栏三步走（v1.4.0+）
 

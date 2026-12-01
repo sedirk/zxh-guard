@@ -1268,6 +1268,201 @@ async function main() {
     assert.strictEqual(viewEmpty.outboundKeywords, '');
   });
 
+  await suite('v1.4.2: 上游熔断器全局共享冷却闸门、防死循环、保守超长拦截与面板读写', async () => {
+    const admin = require(path.join(root, 'lib/config-admin.js'));
+    const defaultCfg = loadConfig({ packageRoot: root });
+    assert.strictEqual(defaultCfg.retry.circuitBreakerEnabled, true);
+    assert.strictEqual(defaultCfg.retry.circuitMaxRetries, 1);
+    assert.strictEqual(defaultCfg.sanitize.maxInputTokens, 1_048_576);
+
+    // 1. parseCircuitSignal：识别 400 circuit.client_error / blocked_until / 时钟偏移保护
+    const now = Date.parse('2026-12-01T03:10:02.491Z');
+    const sampleCircuit = JSON.stringify({
+      error: {
+        message: 'HTTP 400: <400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 1048576]',
+        type: 'upstream_client_error_circuit_open',
+        code: 'circuit.client_error',
+        retry_after_seconds: 17,
+        blocked_until: '2026-12-01T03:10:19.491Z',
+      },
+    });
+    const parsedCircuit = retryLib.parseCircuitSignal({ status: 400, headers: {}, bodyText: sampleCircuit, now });
+    assert.ok(parsedCircuit && parsedCircuit.isCircuit);
+    assert.strictEqual(parsedCircuit.code, 'circuit.client_error');
+    assert.strictEqual(parsedCircuit.waitMs, 17_000);
+
+    // 本机时钟比服务端慢 1 小时时，优先信任相对秒数 retry_after_seconds（不被偏差拉成 1 小时）
+    const skewed = retryLib.parseCircuitSignal({ status: 400, headers: {}, bodyText: sampleCircuit, now: now - 3_600_000 });
+    assert.strictEqual(skewed.waitMs, 17_000);
+
+    // 普通 400 超限不是熔断，且被 parseInputLengthExceeded 识别
+    const plain400 = JSON.stringify({
+      error: { message: 'Range of input length should be [1, 1048576]', type: 'invalid_request_error', code: 'InvalidParameter' },
+    });
+    assert.strictEqual(retryLib.parseCircuitSignal({ status: 400, headers: {}, bodyText: plain400 }), null);
+    assert.strictEqual(retryLib.parseInputLengthExceeded({ status: 400, bodyText: plain400 }), true);
+
+    // 2. 保守超长输入下界估算：跳过图片 Base64，零误杀合法范围，拦截铁定超限
+    const smallBuf = Buffer.from(JSON.stringify({ input: '短请求' }), 'utf8');
+    assert.strictEqual(sanitize.estimateInputTokensLowerBound(smallBuf, 2000).skipped, true);
+
+    const hugeImgBuf = Buffer.from(JSON.stringify({
+      input: [{ type: 'input_image', image_url: `data:image/png;base64,${'A'.repeat(60_000)}` }, { type: 'input_text', text: '看看这张图' }],
+    }), 'utf8');
+    const imgCheck = sanitize.estimateInputTokensLowerBound(hugeImgBuf, 2000);
+    assert.strictEqual(imgCheck.exceeded, false, '图片 base64 严禁计入超长文本拦截');
+
+    const borderlineCjk = Buffer.from(JSON.stringify({ input: '汉'.repeat(2500) }), 'utf8');
+    assert.strictEqual(sanitize.estimateInputTokensLowerBound(borderlineCjk, 2000).exceeded, false, '保守下界不应误杀未超限文本');
+
+    const hugeCjk = Buffer.from(JSON.stringify({ input: '汉'.repeat(5000) }), 'utf8');
+    const hugeCheck = sanitize.estimateInputTokensLowerBound(hugeCjk, 2000);
+    assert.strictEqual(hugeCheck.exceeded, true);
+    assert.ok(hugeCheck.estimatedTokens > 2000);
+
+    // 3. 网关端到端：全局共享冷却闸门（防止连累小请求撞墙）+ 防死循环 + 确定性 400 不重试 + 本地超限拦截
+    let circuitUntil = 0;
+    let hitsDuringCircuit = 0;
+    let totalUpstreamHits = 0;
+    const cbUpstream = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (req.method === 'GET' || !raw) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"object":"list","data":[]}');
+        return;
+      }
+      totalUpstreamHits += 1;
+      const nowMs = Date.now();
+      const parsed = JSON.parse(raw);
+      if (parsed.input === 'always-circuit') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          error: {
+            type: 'upstream_client_error_circuit_open',
+            code: 'circuit.client_error',
+            retry_after_seconds: 0.6,
+            blocked_until: new Date(nowMs + 600).toISOString(),
+          },
+        }));
+        return;
+      }
+      if (parsed.input === 'plain-400-too-long') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          error: {
+            type: 'invalid_request_error',
+            code: 'InvalidParameter',
+            message: 'Range of input length should be [1, 1048576]',
+          },
+        }));
+        return;
+      }
+      if (parsed.input === 'trigger-once' && circuitUntil === 0) {
+        circuitUntil = nowMs + 650;
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          error: {
+            type: 'upstream_client_error_circuit_open',
+            code: 'circuit.client_error',
+            retry_after_seconds: 0.65,
+            blocked_until: new Date(circuitUntil).toISOString(),
+          },
+        }));
+        return;
+      }
+      if (circuitUntil > 0 && nowMs < circuitUntil) {
+        hitsDuringCircuit += 1;
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          error: {
+            type: 'upstream_client_error_circuit_open',
+            code: 'circuit.client_error',
+            retry_after_seconds: Math.max(0.1, (circuitUntil - nowMs) / 1000),
+          },
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, echo: parsed.input }));
+    });
+    await new Promise((r) => cbUpstream.listen(0, '127.0.0.1', r));
+    const cbPort = cbUpstream.address().port;
+    const gwCfg = baseConfig({
+      baseUrl: `http://127.0.0.1:${cbPort}/v1`,
+      retry: {
+        maxRetries: 3,
+        minDelayMs: 500,
+        maxDelayMs: 10_000,
+        emptyStreamRetries: 1,
+        hintlessBackoff: false,
+        hintlessBaseDelayMs: 1_000,
+        circuitBreakerEnabled: true,
+        circuitMaxRetries: 1,
+        circuitPaddingMs: 120,
+      },
+      sanitize: { ...defaultCfg.sanitize, maxInputTokens: 2000 },
+    });
+    const gw = createGateway({ getConfig: () => gwCfg, log: () => {}, tunnel: stubTunnel(false) });
+    await gw.listen([0]);
+    const gwPort = gw.stats.port;
+    try {
+      // 3a. 请求 A 触发熔断，100ms 后发出的正常小请求 B 应在本地共享等待而不撞墙，冷却结束后双双 200
+      const reqA = request(gwPort, { path: '/v1/responses', method: 'POST', body: { input: 'trigger-once' } });
+      await new Promise((r) => setTimeout(r, 120));
+      const snapOpen = gw.statusSnapshot();
+      assert.strictEqual(snapOpen.circuitBreaker.open, true, '熔断期间快照应暴露 open=true');
+      const reqB = request(gwPort, { path: '/v1/responses', method: 'POST', body: { input: 'small-innocent' } });
+      const [resA, resB] = await Promise.all([reqA, reqB]);
+      assert.strictEqual(resA.status, 200, `A 应在冷却后恢复: ${resA.text}`);
+      assert.strictEqual(resB.status, 200, `B 应等待冷却结束而非撞墙: ${resB.text}`);
+      assert.strictEqual(hitsDuringCircuit, 0, '熔断窗口内严禁向真实上游发撞墙请求');
+      assert.ok(gw.statusSnapshot().counters.circuitWaits >= 2);
+      assert.strictEqual(gw.statusSnapshot().counters.circuitRetries, 1);
+
+      // 3b. 防死循环：持续熔断的请求最多重试 1 次即原样透传上游 JSON
+      const beforeLoopHits = totalUpstreamHits;
+      const resLoop = await request(gwPort, { path: '/v1/responses', method: 'POST', body: { input: 'always-circuit' } });
+      assert.strictEqual(resLoop.status, 400);
+      assert.strictEqual(JSON.parse(resLoop.text).error.code, 'circuit.client_error');
+      assert.strictEqual(totalUpstreamHits - beforeLoopHits, 2, '最多 1 次初试 + 1 次冷却后重试，绝不死循环');
+      // 等上一轮残余冷却自然结束
+      await new Promise((r) => setTimeout(r, 800));
+
+      // 3c. 确定性 400 超限（非熔断）：绝不重试，原样透传
+      const beforePlainHits = totalUpstreamHits;
+      const resPlain = await request(gwPort, { path: '/v1/responses', method: 'POST', body: { input: 'plain-400-too-long' } });
+      assert.strictEqual(resPlain.status, 400);
+      assert.strictEqual(JSON.parse(resPlain.text).error.code, 'InvalidParameter');
+      assert.strictEqual(totalUpstreamHits - beforePlainHits, 1, '确定性 400 超限不应重试');
+
+      // 3d. 本地超长输入保护：直接本地返 400 context_length_exceeded，上游零命中
+      const beforeLocalHits = totalUpstreamHits;
+      const resLocal = await request(gwPort, { path: '/v1/responses', method: 'POST', body: { input: '汉'.repeat(5000) } });
+      assert.strictEqual(resLocal.status, 400);
+      assert.strictEqual(JSON.parse(resLocal.text).error.code, 'context_length_exceeded');
+      assert.strictEqual(totalUpstreamHits, beforeLocalHits, '本地拦截不应触达上游');
+      assert.strictEqual(gw.statusSnapshot().counters.inputTooLongBlocked, 1);
+    } finally {
+      gw.close();
+      cbUpstream.close();
+    }
+
+    // 4. 面板读写 maxInputTokens（自定义与填 0 关闭）
+    const pDir = tempDir('max-input-panel');
+    const v0 = admin.readPanel({ packageRoot: root, dataPath: pDir });
+    assert.strictEqual(v0.maxInputTokens, 1_048_576);
+    const s1 = admin.savePanel({ packageRoot: root, dataPath: pDir }, { maxInputTokens: '524288' });
+    assert.strictEqual(s1.ok, true);
+    assert.strictEqual(admin.readPanel({ packageRoot: root, dataPath: pDir }).maxInputTokens, 524_288);
+    const s0 = admin.savePanel({ packageRoot: root, dataPath: pDir }, { maxInputTokens: '0' });
+    assert.strictEqual(s0.ok, true);
+    assert.strictEqual(admin.readPanel({ packageRoot: root, dataPath: pDir }).maxInputTokens, 0);
+    const sBad = admin.savePanel({ packageRoot: root, dataPath: pDir }, { maxInputTokens: '50' });
+    assert.strictEqual(sBad.ok, false);
+  });
+
   const failed = results.filter((r) => !r.ok);
   console.log(`\n结果: ${results.length - failed.length}/${results.length} 通过`);
   if (failed.length > 0) {

@@ -365,6 +365,11 @@
         <input id="outboundKeywords" type="text" placeholder="phpmyadmin, adminer">
         <span class="hint">仅在发往上游前插入零宽连接符打断特征并在回包时自动剥离还原，不改写本地会话历史文件</span>
       </div>
+      <div class="field wide">
+        <label for="maxInputTokens">本地超长输入保护上限（Token 下界估算，填 0 关闭）</label>
+        <input id="maxInputTokens" type="number" min="0" max="10000000" placeholder="1048576">
+        <span class="hint">默认 1048576（仅对明显超限的巨型请求在本地返 400，避免打到上游触发全局熔断连累其他请求；自动跳过图片 Base64）</span>
+      </div>
     </section>
 
     <!-- 5. 校园网隧道高级设置 -->
@@ -444,7 +449,7 @@
 <script>
 (function () {
   const ids = [
-    'studentId', 'password', 'apiKey', 'baseUrl', 'gatewayPort', 'rpm', 'outboundKeywords',
+    'studentId', 'password', 'apiKey', 'baseUrl', 'gatewayPort', 'rpm', 'outboundKeywords', 'maxInputTokens',
     'httpBind', 'socksBind', 'idleMinutes', 'startSeconds', 'proxyDomains', 'tunnelEnabled'
   ];
   const $ = (id) => document.getElementById(id);
@@ -730,7 +735,12 @@
       left.textContent = timeStr + '  ' + (r.path || '/v1/...');
       const right = document.createElement('span');
       right.style.color = codeColor;
-      right.textContent = (r.route || '-') + ' · HTTP ' + (r.upstreamStatus || 0) + ' · ' + (r.ms || 0) + 'ms' + (r.outboundRewrites ? (' [脱敏×' + r.outboundRewrites + ']') : '') + (r.aborted ? ' [已取消]' : '');
+      const tags = [];
+      if (r.outboundRewrites) tags.push('[脱敏×' + r.outboundRewrites + ']');
+      if (r.circuitWaitedMs) tags.push('[熔断等' + Math.ceil(r.circuitWaitedMs / 1000) + 's]');
+      if (r.localBlocked) tags.push('[超限拦截]');
+      if (r.aborted) tags.push('[已取消]');
+      right.textContent = (r.route || '-') + ' · HTTP ' + (r.upstreamStatus || 0) + ' · ' + (r.ms || 0) + 'ms' + (tags.length ? (' ' + tags.join(' ')) : '');
       row.appendChild(left);
       row.appendChild(right);
       listEl.appendChild(row);
@@ -784,7 +794,7 @@
         continue;
       }
       if (id === 'tunnelEnabled') { payload[id] = el.value === 'true'; continue; }
-      if (id === 'outboundKeywords') { payload[id] = el.value; continue; }
+      if (id === 'outboundKeywords' || id === 'maxInputTokens') { payload[id] = el.value; continue; }
       if (el.value === '') continue;
       payload[id] = el.value;
     }

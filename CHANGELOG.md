@@ -1,5 +1,14 @@
 # 变更记录
 
+## 1.4.2
+
+- **上游熔断器全局共享冷却闸门（修复触发熔断后 5–17s 内小请求反复撞墙续期）**：
+  - 扩展 `lib/retry.js` 新增 `parseCircuitSignal` / `parseBlockedUntilMs` / `parseInputLengthExceeded`，识别上游 `400` / `502` / `429` / `503` 非 HTML 响应中的熔断信号（如 `upstream_client_error_circuit_open`、`circuit.client_error`、`retry_after_seconds`、`blocked_until`，并在本机时钟偏差过大时自动回退相对秒数）。
+  - 在 `lib/gateway.js` 建立网关级共享冷却闸门：一旦上游进入熔断窗口，所有在途与新到请求先在限流之外本地等待至冷却结束（带 250ms 防踩边界余量，支持客户端随时中止），不再在窗口内继续撞墙连累正常小请求；同时将单个请求的熔断自动重发上限收敛为默认 `1` 次（`retry.circuitMaxRetries`），避免自身超限的大请求陷入死循环。
+  - 上游返回的确定性 `400` 输入超限与预算耗尽后的熔断 JSON 均原样透传（保留原始 `code` / `type` / `retry_after_seconds` / `blocked_until`），并在 `/status`、状态通知及最近请求列表中展示 `circuitBreaker` 倒计时与 `circuitWaits` / `inputTooLongBlocked` 观测计数。
+- **可配置本地超长输入保护（防止明显超限的巨型会话触发上游全局熔断）**：
+  - 新增 `sanitize.estimateInputTokensLowerBound` 与配置项 `sanitize.maxInputTokens`（默认 `1048576`，支持面板或 `config.json` 自定义，填 `0` 关闭）：对 `< 2 MB` 请求零开销快路径直通，跳过独立/内联图片 `data:...;base64,...` 区间，采用极保守下界系数（CJK `0.45`、其他字符 `0.18`）保证 1M 以内正常请求零误杀；仅对铁定超限的失控巨型会话本地返回 `HTTP 400`（`code: context_length_exceeded`），彻底阻断“超限 → 400 → 熔断连累全站 17 秒”的连锁反应。
+
 ## 1.4.1
 
 - **出站请求体防拦截无感脱敏与回包还原（修复含 `phpmyadmin` / `adminer` 会话永久 `504` 卡死）**：
