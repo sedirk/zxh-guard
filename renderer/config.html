@@ -421,8 +421,10 @@
           <div class="metric"><div class="k">空流重试</div><div class="v" id="mEmptyRetry">0</div></div>
           <div class="metric"><div class="k">隧道自愈</div><div class="v" id="mSelfHeal">0</div></div>
           <div class="metric"><div class="k">拦截净化</div><div class="v" id="mSanitized">0</div></div>
+          <div class="metric"><div class="k">协议桥接</div><div class="v" id="mBridged">0</div></div>
         </div>
         <span class="hint" id="diagNicLine" style="margin-top: 4px;"></span>
+        <div class="hint" id="diagBridgeLine" style="display:none; margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: rgba(96,165,250,0.12); border: 1px solid rgba(96,165,250,0.3); color: #93c5fd;"></div>
       </div>
       <div class="field wide">
         <label>最近转发记录（最新在前）</label>
@@ -708,6 +710,20 @@
     $('mEmptyRetry').textContent = String(c.emptyStreamRetries || 0);
     $('mSelfHeal').textContent = String(c.tunnelRecoveries || 0);
     $('mSanitized').textContent = String(c.sanitized || 0);
+    if ($('mBridged')) $('mBridged').textContent = String(c.responsesBridged || 0);
+    const bridgeLine = $('diagBridgeLine');
+    if (bridgeLine) {
+      const pb = snap.protocolBridge || {};
+      const bridgedList = Array.isArray(pb.bridgedModels) ? pb.bridgedModels.map((m) => m && m.id).filter(Boolean) : [];
+      if ((c.responsesBridged || 0) > 0 || bridgedList.length > 0) {
+        const fb = c.responsesFallbacks || 0;
+        const modelsText = bridgedList.length ? bridgedList.join('、') : (pb.lastBridge && pb.lastBridge.model ? pb.lastBridge.model : '未知模型');
+        bridgeLine.textContent = '协议兼容桥接已生效：' + modelsText + ' 已自动通过 Responses → Chat 桥接转发 ' + (c.responsesBridged || 0) + ' 次' + (fb > 0 ? ('（含 ' + fb + ' 次 404 自动回退）') : '') + '。';
+        bridgeLine.style.display = 'block';
+      } else {
+        bridgeLine.style.display = 'none';
+      }
+    }
 
     const nicText = snap.vpnInterface
       ? ('检测到官方 Sangfor 网卡：' + snap.vpnInterface.name + ' (' + snap.vpnInterface.address + ')')
@@ -738,6 +754,7 @@
       const tags = [];
       if (r.outboundRewrites) tags.push('[脱敏×' + r.outboundRewrites + ']');
       if (r.circuitWaitedMs) tags.push('[熔断等' + Math.ceil(r.circuitWaitedMs / 1000) + 's]');
+      if (r.protocolBridge) tags.push(r.protocolBridge.reason === 'fallback_404' ? '[自动回退→Chat]' : '[桥接→Chat]');
       if (r.localBlocked) tags.push('[超限拦截]');
       if (r.aborted) tags.push('[已取消]');
       right.textContent = (r.route || '-') + ' · HTTP ' + (r.upstreamStatus || 0) + ' · ' + (r.ms || 0) + 'ms' + (tags.length ? (' ' + tags.join(' ')) : '');

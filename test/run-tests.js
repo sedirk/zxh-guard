@@ -1466,7 +1466,7 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.5.0');
+    assert.strictEqual(mf.version, '1.6.0');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
     assert.strictEqual(mf.contributes.views[0].scope, 'global');
@@ -1532,6 +1532,303 @@ async function main() {
       if ('detail' in row) assert.ok(typeof row.detail === 'string' && Buffer.byteLength(row.detail, 'utf8') <= 1024);
       if ('status' in row) assert.ok(['running', 'completed', 'failed', 'idle'].includes(row.status));
       if ('onSelect' in row) assert.ok(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(row.onSelect));
+    }
+  });
+
+  await suite('Responses <-> Chat 零硬编码自动桥接、404 回退缓存与提示通知', async () => {
+    const compat = require(path.join(root, 'lib/responses-compat.js'));
+    const gatewayLib = require(path.join(root, 'lib/gateway.js'));
+    const mainMod = require(path.join(root, 'main.js'));
+
+    // 1. parseModelsInbound 零硬编码提取能力表
+    const sampleModelsJson = JSON.stringify({
+      object: 'list',
+      data: [
+        {
+          id: 'deepseek-v4',
+          object: 'model',
+          model_info: {
+            display_name: 'DeepSeek V4',
+            context_window: 128000,
+            inbound: [
+              { protocol: 'openai', operation: 'responses' },
+              { protocol: 'openai', operation: 'chat' },
+            ],
+          },
+        },
+        {
+          id: 'minimax-m4',
+          object: 'model',
+          model_info: {
+            display_name: 'MiniMax M4',
+            context_window: 204800,
+            inbound: [
+              { protocol: 'openai', operation: 'chat' },
+              { protocol: 'anthropic', operation: 'messages' },
+            ],
+          },
+        },
+        { id: 'legacy-no-inbound', object: 'model' },
+      ],
+    });
+    const caps = compat.parseModelsInbound(sampleModelsJson);
+    assert.strictEqual(caps.length, 2);
+    assert.deepStrictEqual(caps[0], { id: 'deepseek-v4', responses: true, chat: true, messages: false });
+    assert.deepStrictEqual(caps[1], { id: 'minimax-m4', responses: false, chat: true, messages: true });
+
+    // 2. isNoRouteResponse 精确识别 no_route，放行 model_not_found
+    assert.strictEqual(compat.isNoRouteResponse(404, '{"error":"No available route","code":"gateway.no_route"}'), true);
+    assert.strictEqual(compat.isNoRouteResponse(405, '{"error":"Method Not Allowed"}'), true);
+    assert.strictEqual(compat.isNoRouteResponse(501, '{"error":"Not Implemented"}'), true);
+    assert.strictEqual(compat.isNoRouteResponse(404, '{"error":{"code":"model_not_found","message":"Model \'bad-model\' not found"}}'), false);
+    assert.strictEqual(compat.isNoRouteResponse(400, '{"error":"No available route"}'), false);
+
+    // 3. convertResponsesRequestToChat：developer/multimodal/reasoning/tools/过滤 reasoning_effort='none'
+    const chatReq = compat.convertResponsesRequestToChat({
+      model: 'minimax-m4',
+      instructions: 'Be concise.',
+      stream: true,
+      max_output_tokens: 1024,
+      reasoning: { effort: 'none' },
+      tools: [{ type: 'function', name: 'get_time', description: 'Get current time', parameters: { type: 'object', properties: {} } }],
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'check' }, { type: 'input_image', image_url: 'data:image/png;base64,AA==' }] },
+        { type: 'reasoning', summary: [{ type: 'summary_text', text: 'thinking step' }] },
+        { type: 'function_call', call_id: 'call_1', name: 'get_time', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'call_1', output: '12:00' },
+      ],
+    });
+    assert.strictEqual(chatReq.model, 'minimax-m4');
+    assert.strictEqual(chatReq.stream, true);
+    assert.deepStrictEqual(chatReq.stream_options, { include_usage: true });
+    assert.strictEqual(chatReq.max_tokens, 1024);
+    assert.strictEqual(chatReq.reasoning_effort, undefined, 'reasoning_effort=none 必须过滤以避免 400005');
+    assert.strictEqual(chatReq.messages[0].role, 'system');
+    assert.strictEqual(chatReq.messages[1].role, 'user');
+    assert.ok(Array.isArray(chatReq.messages[1].content) && chatReq.messages[1].content[1].type === 'image_url');
+    assert.strictEqual(chatReq.messages[2].role, 'assistant');
+    assert.strictEqual(chatReq.messages[2].reasoning_content, 'thinking step');
+    assert.strictEqual(chatReq.messages[2].tool_calls[0].id, 'call_1');
+    assert.strictEqual(chatReq.messages[3].role, 'tool');
+    assert.strictEqual(chatReq.messages[3].tool_call_id, 'call_1');
+
+    const chatReqEffort = compat.convertResponsesRequestToChat({
+      model: 'minimax-m4',
+      input: 'hi',
+      reasoning: { effort: 'xhigh' },
+    });
+    assert.strictEqual(chatReqEffort.reasoning_effort, 'xhigh');
+
+    // 4. 端到端网关测试：/v1/models 自动发现 + 流式/非流式桥接 + 未知新模型 404 自动回退与缓存 + model_not_found 不误回退
+    const hits = [];
+    let futureSupportsResponses = false;
+    const upServer = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        if (req.method === 'POST') hits.push({ method: req.method, url: req.url, body: raw });
+        if (req.method === 'GET' && req.url === '/v1/models') {
+          const data = JSON.parse(sampleModelsJson);
+          if (futureSupportsResponses) {
+            data.data.push({
+              id: 'future-brand-new-m9',
+              object: 'model',
+              model_info: {
+                inbound: [
+                  { protocol: 'openai', operation: 'responses' },
+                  { protocol: 'openai', operation: 'chat' },
+                ],
+              },
+            });
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(data));
+          return;
+        }
+        const parsed = raw ? JSON.parse(raw) : {};
+        if (req.url === '/v1/responses') {
+          if (parsed.model === 'deepseek-v4' || (parsed.model === 'future-brand-new-m9' && futureSupportsResponses)) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ id: 'resp_native', object: 'response', status: 'completed', model: parsed.model, output: [] }));
+            return;
+          }
+          if (parsed.model === 'typo-xyz') {
+            res.writeHead(404, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { code: 'model_not_found', message: "Model 'typo-xyz' not found" } }));
+            return;
+          }
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'No available route', code: 'gateway.no_route' }));
+          return;
+        }
+        if (req.url === '/v1/chat/completions') {
+          if (parsed.stream) {
+            res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+            res.write(`data: ${JSON.stringify({ id: 'chatcmpl_s1', created: 1700000000, model: parsed.model, choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'plan ' } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ id: 'chatcmpl_s1', created: 1700000000, model: parsed.model, choices: [{ index: 0, delta: { content: 'hello ' } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ id: 'chatcmpl_s1', created: 1700000000, model: parsed.model, choices: [{ index: 0, delta: { content: 'world', tool_calls: [{ index: 0, id: 'call_abc', type: 'function', function: { name: 'lookup', arguments: '{"q":"ok"}' } }] }, finish_reason: 'tool_calls' }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ id: 'chatcmpl_s1', created: 1700000000, model: parsed.model, choices: [], usage: { prompt_tokens: 100, completion_tokens: 25, total_tokens: 125, prompt_tokens_details: { cached_tokens: 40 }, completion_tokens_details: { reasoning_tokens: 8 } } })}\n\n`);
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            id: 'chatcmpl_ns1',
+            created: 1700000001,
+            model: parsed.model,
+            choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', reasoning_content: 'r1', content: 'ok-from-chat' } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, prompt_tokens_details: { cached_tokens: 2 }, completion_tokens_details: { reasoning_tokens: 1 } },
+          }));
+          return;
+        }
+        res.writeHead(404);
+        res.end('{}');
+      });
+    });
+    await new Promise((resolve) => upServer.listen(0, '127.0.0.1', resolve));
+    const upPort = upServer.address().port;
+    const cfg = baseConfig({ baseUrl: `http://127.0.0.1:${upPort}/v1` });
+    const bridgeEvents = [];
+    const gw = gatewayLib.createGateway({
+      getConfig: () => cfg,
+      tunnel: stubTunnel(false),
+      log: () => {},
+      onProtocolBridge: (ev) => bridgeEvents.push(ev),
+    });
+    await gw.listen([0]);
+    try {
+      // Step A: GET /v1/models 主动学习能力表
+      const modelsRes = await request(gw.stats.port, { path: '/v1/models', method: 'GET' });
+      assert.strictEqual(modelsRes.status, 200);
+
+      // Step B: deepseek-v4 支持 responses -> 直连 /v1/responses，不桥接
+      const nativeRes = await request(gw.stats.port, {
+        path: '/v1/responses',
+        method: 'POST',
+        body: JSON.stringify({ model: 'deepseek-v4', input: 'hi' }),
+      });
+      assert.strictEqual(nativeRes.status, 200);
+      assert.strictEqual(JSON.parse(nativeRes.text).id, 'resp_native');
+      assert.strictEqual(nativeRes.headers['x-zxh-protocol-bridge'], undefined);
+      assert.strictEqual(bridgeEvents.length, 0);
+
+      // Step C: minimax-m4 已知仅支持 chat -> 零 404 直接桥接（非流式）
+      hits.length = 0;
+      const bridgedNs = await request(gw.stats.port, {
+        path: '/v1/responses',
+        method: 'POST',
+        body: JSON.stringify({ model: 'minimax-m4', input: 'hello', reasoning: { effort: 'none' } }),
+      });
+      assert.strictEqual(bridgedNs.status, 200);
+      assert.strictEqual(bridgedNs.headers['x-zxh-protocol-bridge'], 'responses->chat');
+      assert.strictEqual(bridgedNs.headers['x-zxh-bridge-reason'], 'models_inbound');
+      assert.strictEqual(hits.length, 1, '已通过 /v1/models 发现，不应白打一次 /v1/responses 404');
+      assert.strictEqual(hits[0].url, '/v1/chat/completions');
+      const nsBody = JSON.parse(bridgedNs.text);
+      assert.strictEqual(nsBody.object, 'response');
+      assert.strictEqual(nsBody.output_text, 'ok-from-chat');
+      assert.strictEqual(nsBody.usage.input_tokens_details.cached_tokens, 2);
+      assert.strictEqual(nsBody.usage.output_tokens_details.reasoning_tokens, 1);
+      assert.strictEqual(bridgeEvents.length, 1);
+      assert.strictEqual(bridgeEvents[0].reason, 'models_inbound');
+
+      // Step D: minimax-m4 流式 SSE 桥接（含思考链 + 正文 + 工具调用 + usage）
+      const bridgedSse = await request(gw.stats.port, {
+        path: '/v1/responses',
+        method: 'POST',
+        body: JSON.stringify({ model: 'minimax-m4', input: 'stream please', stream: true }),
+      });
+      assert.strictEqual(bridgedSse.status, 200);
+      assert.strictEqual(bridgedSse.headers['x-zxh-protocol-bridge'], 'responses->chat');
+      assert.ok(bridgedSse.text.includes('event: response.created'));
+      assert.ok(bridgedSse.text.includes('event: response.reasoning_summary_text.delta'));
+      assert.ok(bridgedSse.text.includes('event: response.output_text.delta'));
+      assert.ok(bridgedSse.text.includes('event: response.function_call_arguments.done'));
+      assert.ok(bridgedSse.text.includes('event: response.completed'));
+      assert.ok(bridgedSse.text.includes('"cached_tokens":40'));
+      assert.ok(bridgedSse.text.includes('"reasoning_tokens":8'));
+
+      // Step E: 未来全新模型未刷新 /v1/models -> 首请求命中 404 no_route 后自动回退并缓存
+      hits.length = 0;
+      const fallback1 = await request(gw.stats.port, {
+        path: '/v1/responses',
+        method: 'POST',
+        body: JSON.stringify({ model: 'future-brand-new-m9', input: 'hi future' }),
+      });
+      assert.strictEqual(fallback1.status, 200);
+      assert.strictEqual(fallback1.headers['x-zxh-bridge-reason'], 'fallback_404');
+      assert.deepStrictEqual(hits.map((h) => h.url), ['/v1/responses', '/v1/chat/completions']);
+      assert.strictEqual(bridgeEvents[bridgeEvents.length - 1].reason, 'fallback_404');
+      assert.strictEqual(bridgeEvents[bridgeEvents.length - 1].upstreamStatus, 404);
+
+      // 第二次请求同一个新模型 -> 命中缓存直走 chat，不再打 404
+      hits.length = 0;
+      const fallback2 = await request(gw.stats.port, {
+        path: '/v1/responses',
+        method: 'POST',
+        body: JSON.stringify({ model: 'future-brand-new-m9', input: 'hi again' }),
+      });
+      assert.strictEqual(fallback2.status, 200);
+      assert.strictEqual(fallback2.headers['x-zxh-bridge-reason'], 'cached_no_route');
+      assert.deepStrictEqual(hits.map((h) => h.url), ['/v1/chat/completions']);
+
+      // 后续学校为该模型开通 responses 后，刷新 /v1/models 自动恢复直连 /v1/responses
+      futureSupportsResponses = true;
+      await request(gw.stats.port, { path: '/v1/models', method: 'GET' });
+      hits.length = 0;
+      const recovered = await request(gw.stats.port, {
+        path: '/v1/responses',
+        method: 'POST',
+        body: JSON.stringify({ model: 'future-brand-new-m9', input: 'now native' }),
+      });
+      assert.strictEqual(recovered.status, 200);
+      assert.strictEqual(JSON.parse(recovered.text).id, 'resp_native');
+      assert.deepStrictEqual(hits.map((h) => h.url), ['/v1/responses']);
+
+      // Step F: model_not_found 404 不得误触发回退
+      hits.length = 0;
+      const badModelRes = await request(gw.stats.port, {
+        path: '/v1/responses',
+        method: 'POST',
+        body: JSON.stringify({ model: 'typo-xyz', input: 'bad' }),
+      });
+      assert.strictEqual(badModelRes.status, 404);
+      assert.deepStrictEqual(hits.map((h) => h.url), ['/v1/responses']);
+
+      // Step G: statusSnapshot 与 contextCards 展示协议桥接提示
+      const snap = gw.statusSnapshot();
+      assert.ok(snap.counters.responsesBridged >= 4);
+      assert.strictEqual(snap.counters.responsesFallbacks, 1);
+      assert.ok(snap.protocolBridge.bridgedModels.some((m) => m.id === 'minimax-m4'));
+
+      const prevGw = mainMod._internals.gateway;
+      mainMod._internals.setGateway(gw);
+      try {
+        const cardRows = mainMod.onContextCardItems({ id: 'zhixiaohang-guard-status', sessionId: 's1', locale: 'zh-CN' });
+        const bridgeRow = cardRows.find((r) => r.id === 'protocol-bridge');
+        assert.ok(bridgeRow, '发生协议桥接后会话上下文浮卡应包含 protocol-bridge 行');
+        assert.ok(bridgeRow.detail.includes('minimax-m4') && bridgeRow.detail.includes('404 回退'));
+      } finally {
+        mainMod._internals.setGateway(prevGw);
+      }
+
+      // Step H: main.js 桥接 Toast 提示与冷却防刷屏校验
+      mainMod._internals.resetBridgeToastCooldown();
+      const t0 = 1_700_000_000_000;
+      assert.strictEqual(mainMod._internals.notifyProtocolBridge({ model: 'minimax-m4', reason: 'models_inbound' }, { now: t0, cooldownMs: 60_000 }), true);
+      assert.strictEqual(mainMod._internals.notifyProtocolBridge({ model: 'minimax-m4', reason: 'models_inbound' }, { now: t0 + 10_000, cooldownMs: 60_000 }), false, '冷却期内同模型不重复弹 toast');
+      assert.strictEqual(mainMod._internals.notifyProtocolBridge({ model: 'minimax-m4', reason: 'fallback_404', upstreamStatus: 404 }, { now: t0 + 15_000, cooldownMs: 60_000 }), true, '运行时首次 404 回退应立即弹出 warning 提示');
+      assert.strictEqual(mainMod._internals.notifyProtocolBridge({ model: 'minimax-m4', reason: 'fallback_404', upstreamStatus: 404 }, { now: t0 + 20_000, cooldownMs: 60_000 }), false, '冷却期内 404 回退不刷屏');
+      assert.strictEqual(mainMod._internals.notifyProtocolBridge({ model: 'glm-5.4', reason: 'models_inbound' }, { now: t0 + 20_000, cooldownMs: 60_000 }), true, '切换到新模型应立即提示');
+      assert.strictEqual(mainMod._internals.notifyProtocolBridge({ model: 'minimax-m4', reason: 'models_inbound' }, { now: t0 + 80_000, cooldownMs: 60_000 }), true, '冷却过期后允许再次提示');
+      assert.ok(mainMod._internals.formatBridgeToastMessage({ model: 'minimax-m4', reason: 'fallback_404', upstreamStatus: 404 }).includes('自动回退并桥接'));
+      assert.ok(mainMod._internals.formatBridgeToastMessage({ model: 'minimax-m4', reason: 'models_inbound' }).includes('兼容桥接'));
+      mainMod._internals.resetBridgeToastCooldown();
+    } finally {
+      gw.close();
+      upServer.close();
     }
   });
 

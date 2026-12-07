@@ -1,5 +1,16 @@
 # 变更记录
 
+## 1.6.0
+
+- **零硬编码 OpenAI Responses ↔ Chat Completions 透明协议兼容层（彻底修复 `minimax-m4` 等仅开通 Chat 协议的新模型 404 不可用，未来上线新模型自动适配）**：
+  - 新增 `lib/responses-compat.js` 并在 `lib/gateway.js` 接入双保险自动发现机制：
+    1. **主动发现**：透传 `GET /v1/models` 时解析 `model_info.inbound` 协议声明表，若模型仅声明 `openai:chat` 而未开通 `openai:responses`（如 `minimax-m4`、`glm-5.4`、`kimi-k3`、`mimo-v2.6-*`、`step-5` 等），客户端发起 `POST /v1/responses` 时直接透明转换为 `/v1/chat/completions` 请求，零额外 404 往返。
+    2. **兜底自学习回退**：即使尚未刷新 `/v1/models` 或上游刚上线全新模型，若 `POST /v1/responses` 收到上游 `HTTP 404 gateway.no_route` / `405` / `501`（显式排除 `model_not_found` 防止误重试），网关即时在同一次请求内自动回退至 `/v1/chat/completions` 并写入 30 分钟 TTL 缓存；后续若学校为该模型开通原生 Responses 路由，刷新 `/v1/models` 或缓存过期后自动恢复直连。
+  - 完整双向协议转换：覆盖 `developer`/`system` 指令、多模态图片、`reasoning_content` 思考链、`function_call` / `function_call_output` 工具调用、非流式 JSON 与标准 OpenAI Responses 流式 SSE（含 `usage` 缓存与推理 token 明细、出站防拦截标记流式还原与空流/HTML 重试），并自动过滤 `reasoning_effort: "none"` 避免触发上游 `400005` 错误。
+- **自动回退与协议桥接可视化提示**：
+  - **即时 Toast 提示（`main.js`）**：首次触发运行时 404 自动回退时弹出 `warning` 提示，首次启用主动兼容桥接时弹出 `info` 提示，内置按模型 10 分钟防刷屏冷却。
+  - **会话上下文浮卡与配置面板诊断（`main.js` + `renderer/config.html`）**：右上角 `0.24.0+` 原生浮卡新增「协议自动桥接 · Responses → Chat」状态行并标注最近请求的回退/桥接标签；配置面板实时诊断区新增「协议桥接」计数卡片、生效横幅提示及最近请求列表中的 `[自动回退→Chat]` / `[桥接→Chat]` 标签；`/health` 快照与响应头同步暴露 `protocolBridge` 状态与 `x-zxh-protocol-bridge` / `x-zxh-bridge-reason`。
+
 ## 1.5.0
 
 - **全面拥抱 PI-Desktop `0.24.0` 正式版（最低宿主版本提升至 `>=0.24.0`）**：

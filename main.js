@@ -135,6 +135,40 @@ async function toast(message, kind = 'info') {
   log(message);
 }
 
+const BRIDGE_TOAST_COOLDOWN_MS = 10 * 60 * 1000;
+const bridgeToastLastAt = new Map();
+
+function formatBridgeToastMessage(event) {
+  const model = (event && typeof event.model === 'string' && event.model.trim()) ? event.model.trim() : '当前模型';
+  if (event && event.reason === 'fallback_404') {
+    const code = event.upstreamStatus ? `HTTP ${event.upstreamStatus}` : 'no_route';
+    return `智小航网关：${model} 不支持 /v1/responses（上游 ${code}），已自动回退并桥接至 /v1/chat/completions`;
+  }
+  return `智小航网关：${model} 仅支持 Chat 协议，已自动启用 Responses → Chat 兼容桥接`;
+}
+
+function notifyProtocolBridge(event, { now = Date.now(), cooldownMs = BRIDGE_TOAST_COOLDOWN_MS } = {}) {
+  if (!event || typeof event !== 'object') return false;
+  const model = (typeof event.model === 'string' && event.model.trim()) ? event.model.trim() : 'unknown';
+  const key = model.toLowerCase();
+  const isFallback = event.reason === 'fallback_404';
+  if (isFallback) {
+    const fallbackKey = `${key}:fallback`;
+    const lastFallbackAt = bridgeToastLastAt.get(fallbackKey) || 0;
+    if (lastFallbackAt > 0 && (now - lastFallbackAt) < cooldownMs) return false;
+    bridgeToastLastAt.set(fallbackKey, now);
+    bridgeToastLastAt.set(key, now);
+  } else {
+    const lastAt = bridgeToastLastAt.get(key) || 0;
+    if (lastAt > 0 && (now - lastAt) < cooldownMs) return false;
+    bridgeToastLastAt.set(key, now);
+  }
+  const message = formatBridgeToastMessage(event);
+  log(`protocol bridge notice: ${message}`);
+  void toast(message, isFallback ? 'warning' : 'info');
+  return true;
+}
+
 
 // --------------------------------------------------------------------------
 // 服务生命周期
@@ -281,6 +315,7 @@ async function startService({ log: providedLog } = {}) {
     tunnel,
     vpn: { start: startCampusVpn, stop: stopCampusVpn, status: campusVpnStatus, pac: campusVpnPac, stopApiTunnel },
     dataPath,
+    onProtocolBridge: (event) => notifyProtocolBridge(event),
   });
 
   const base = config.gatewayPort;
@@ -298,6 +333,7 @@ function stopService() {
   gateway = null;
   tunnel = null;
   browseTunnel = null;
+  bridgeToastLastAt.clear();
   writeStatusFile();
 }
 async function restartService() {
@@ -306,6 +342,7 @@ async function restartService() {
   if (gateway) { gateway.close(); gateway = null; }
   tunnel = null;
   browseTunnel = null;
+  bridgeToastLastAt.clear();
   if (activeBrowse) { try { await activeBrowse.stop('config reload'); } catch { /* ignore */ } }
   if (activeTunnel) { try { await activeTunnel.stop('config reload'); } catch { /* ignore */ } }
   return startService();
@@ -344,10 +381,9 @@ function providerConfigText(port) {
     'PI-Desktop 可编辑兼容服务',
     '名称: 智小航（可编辑）',
     `Base URL: http://127.0.0.1:${chosen}/v1`,
-    'API 风格: OpenAI Responses / Chat Completions',
+    'API 风格: OpenAI Responses / Chat Completions（仅支持 Chat 的新模型自动桥接）',
     '认证: 无 API Key（留空/免密钥）',
-    '模型示例: deepseek-v4-pro-0813, deepseek-v4.1-flash, glm-5.3, kimi-k3, kimi-k2.7-code, minimax-m3',
-    '',
+    '模型示例: deepseek-v4-pro-0813, deepseek-v4.1-flash, glm-5.3, glm-5.4, kimi-k3, minimax-m4',
     '设置 → 模型 → 添加服务 → 自定义端点；粘贴 Base URL，认证留空，点击获取列表并保存。',
     '模型高级里可改上下文窗口、最大输出、推理档位和“发送 reasoning_effort”。',
     '插件不再提供只读模型；若仍看到旧的“南航智小航”，请停用它。',
@@ -370,7 +406,7 @@ function registerCommands() {
         `智小航网关 127.0.0.1:${snapshot.port} · 限流 ${snapshot.rateLimit.rpm}RPM（排队 ${snapshot.rateLimit.waiting}）${cbText}\n`
         + `隧道 ${t.state}${t.pid ? ` (pid ${t.pid})` : ''}${t.external ? ' [复用外部实例]' : ''} · 闲置 ${Math.round((t.idleTimeoutMs || 0) / 60000)} 分钟自动关闭\n`
         + `${describeRoute()}\n`
-        + `请求 ${snapshot.counters.requests} · 脱敏 ${snapshot.counters.outboundRewrites || 0} · 熔断等待 ${snapshot.counters.circuitWaits || 0} · 超限拦截 ${snapshot.counters.inputTooLongBlocked || 0} · 净化 ${snapshot.counters.sanitized} · 429 重试 ${snapshot.counters.retries429}\n`
+        + `请求 ${snapshot.counters.requests} · 协议桥接 ${snapshot.counters.responsesBridged || 0}${snapshot.counters.responsesFallbacks ? `（回退 ${snapshot.counters.responsesFallbacks}）` : ''} · 脱敏 ${snapshot.counters.outboundRewrites || 0} · 熔断等待 ${snapshot.counters.circuitWaits || 0} · 超限拦截 ${snapshot.counters.inputTooLongBlocked || 0} · 净化 ${snapshot.counters.sanitized} · 429 重试 ${snapshot.counters.retries429}\n`
         + `代理环境变量已清除 ${proxyEnvRemoved.length} 个${snapshot.apiKeyPresent ? '' : ' · apiKey 未填写'}`
         + `${snapshot.lastError ? `\n最近错误: ${String(snapshot.lastError).slice(0, 160)}` : ''}`,
         snapshot.apiKeyPresent ? 'info' : 'warning',
@@ -760,6 +796,25 @@ function onContextCardItems(input) {
       });
     }
 
+    if ((counters.responsesBridged || 0) > 0) {
+      const pb = snap.protocolBridge || {};
+      const bridgedList = Array.isArray(pb.bridgedModels) ? pb.bridgedModels.map((m) => m && m.id).filter(Boolean) : [];
+      const modelLabel = bridgedList.length > 0
+        ? (bridgedList.length <= 2 ? bridgedList.join(', ') : `${bridgedList.slice(0, 2).join(', ')} +${bridgedList.length - 2}`)
+        : (pb.lastBridge && pb.lastBridge.model ? pb.lastBridge.model : '');
+      const fallbackZh = (counters.responsesFallbacks || 0) > 0 ? `（含 ${counters.responsesFallbacks} 次 404 回退）` : '';
+      const fallbackEn = (counters.responsesFallbacks || 0) > 0 ? ` (${counters.responsesFallbacks} 404 fallback)` : '';
+      rows.push({
+        id: 'protocol-bridge',
+        title: zh ? '协议自动桥接 · Responses → Chat' : 'Protocol bridge · Responses → Chat',
+        detail: zh
+          ? `${modelLabel ? `${modelLabel} · ` : ''}已自动桥接 ${counters.responsesBridged} 次${fallbackZh}`
+          : `${modelLabel ? `${modelLabel} · ` : ''}${counters.responsesBridged} bridged req(s)${fallbackEn}`,
+        status: 'completed',
+        onSelect: 'open_config',
+      });
+    }
+
     const t = snap.tunnel;
     if (t) {
       const stateMapZh = { ready: '隧道就绪', starting: '隧道启动中', stopped: '按需待机', error: '隧道异常' };
@@ -779,10 +834,15 @@ function onContextCardItems(input) {
     if (snap.lastRequest) {
       const lr = snap.lastRequest;
       const ok = !lr.upstreamStatus || (lr.upstreamStatus >= 200 && lr.upstreamStatus < 400);
+      const bridgeTag = lr.protocolBridge
+        ? (lr.protocolBridge.reason === 'fallback_404'
+          ? (zh ? ' · 自动回退→Chat' : ' · fallback→chat')
+          : (zh ? ' · 桥接→Chat' : ' · bridge→chat'))
+        : '';
       rows.push({
         id: 'last-request',
         title: zh ? `最近请求 · HTTP ${lr.upstreamStatus || '-'}` : `Latest request · HTTP ${lr.upstreamStatus || '-'}`,
-        detail: `${lr.path || '/v1'} · ${lr.route || 'auto'}${Number.isFinite(lr.ms) ? ` · ${lr.ms}ms` : ''}`,
+        detail: `${lr.path || '/v1'} · ${lr.route || 'auto'}${Number.isFinite(lr.ms) ? ` · ${lr.ms}ms` : ''}${bridgeTag}`,
         status: ok ? 'completed' : 'failed',
         onSelect: 'open_config',
       });
@@ -870,5 +930,8 @@ module.exports = {
     stopService,
     registerCommands,
     unregisterCommands,
+    formatBridgeToastMessage,
+    notifyProtocolBridge,
+    resetBridgeToastCooldown: () => bridgeToastLastAt.clear(),
   },
 };
