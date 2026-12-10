@@ -1,5 +1,16 @@
 # 变更记录
 
+## 1.7.0
+
+- **多后端 API Key 优先级无状态轮询（`lib/config.js` + `lib/config-admin.js` + `lib/retry.js` + `lib/gateway.js` + `renderer/config.html`）**：
+  - 支持在配置面板或 `config.json` 的 `apiKeys` 中维护多个后端 API Key（添加、删除、启用/停用、↑↓ 调整优先级、备注与掩码留空保留），同时向后兼容旧版单 `apiKey` 配置；`scripts/check-publication.js` 同步覆盖 `apiKeys` 全量防泄漏扫描。
+  - 每次新请求均无状态从优先级 `#1` 开始尝试（不记忆额度状态），**仅在上游明确返回额度/余额用尽（`isQuotaExhausted`）时**自动切至下一启用 Key；其他错误（401、400、404、5xx、普通 429 限流、非额度 403 等）照常返回绝不切 Key；全部用尽后原样返回额度用尽错误。
+  - `/health` 快照、浮卡与配置面板实时诊断区新增 `apiPool` 与「额度切 Key」观测计数及最近请求切 Key 标记。
+- **VPN 账密单填与极简隐私说明**：
+  - 学号密码保持单填不轮询，在配置面板、模板与文档中简明标注仅本地用于登录学校 VPN、绝不上传或外发。
+- **直连优先、不可用切专属 VPN 选路规则（`tunnel.directFirst`）**：
+  - 明确并暴露 `tunnel.directFirst`（默认 `true`）：校园网直连探测可用时优先直连不启动 VPN，直连不可用时自动切换专属 VPN 通道；设为 `false` 时跳过直连测试强制走专属 VPN。
+
 ## 1.6.0
 
 - **零硬编码 OpenAI Responses ↔ Chat Completions 透明协议兼容层（彻底修复 `minimax-m4` 等仅开通 Chat 协议的新模型 404 不可用，未来上线新模型自动适配）**：

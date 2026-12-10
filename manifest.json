@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "local.zhixiaohang-guard",
   "name": "南航智小航守护网关",
-  "version": "1.6.0",
-  "description": "南航智小航（https://token.nuaa.edu.cn/v1）专属本地守护网关，全面适配 PI-Desktop 0.24.0+（原生会话上下文浮卡、全局视图作用域、/v1/models 顶层元数据自动发现，以及零硬编码 OpenAI Responses ↔ Chat 透明协议兼容桥接与自动回退提示）：无视系统代理并自建直连/隧道保活连接池，校外按需拉起私有 zju-connect 隧道（支持数据目录持久化、一键下载 SHA-256 校验、崩溃残留进程自清理与 ECONNRESET 断流自愈），内置出站防拦截脱敏、上游熔断器全局共享冷却闸门与保守超长输入本地拦截，28 RPM 滑动窗口排队限流与空流自动重试，内置三步走配置面板与右边栏视图，同时转发 /v1/chat/completions 与 /v1/responses。",
+  "version": "1.7.0",
+  "description": "南航智小航（https://token.nuaa.edu.cn/v1）专属本地守护网关，全面适配 PI-Desktop 0.24.0+（原生会话上下文浮卡、全局视图作用域、/v1/models 顶层元数据自动发现，以及零硬编码 OpenAI Responses ↔ Chat 透明协议兼容桥接与自动回退提示）：支持多后端 API Key 优先级无状态轮询（仅额度用尽自动切换，其他错误照常返回）、单 VPN 账密本地登录与直连优先/不可用自动切专属 VPN 选路规则、无视系统代理并自建直连/隧道保活连接池、校外按需拉起私有 zju-connect 隧道（支持数据目录持久化、一键下载 SHA-256 校验、崩溃残留进程自清理与 ECONNRESET 断流自愈），内置出站防拦截脱敏、上游熔断器全局共享冷却闸门与保守超长输入本地拦截，28 RPM 滑动窗口排队限流与空流自动重试，内置三步走配置面板与右边栏视图，同时转发 /v1/chat/completions 与 /v1/responses。",
   "main": "main.js",
   "permissions": [
     "background.service",

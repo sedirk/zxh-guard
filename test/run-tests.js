@@ -162,16 +162,19 @@ function request(port, { path: p, method = 'POST', body = null, headers = {} }) 
 
 function baseConfig(overrides = {}) {
   const cfg = loadConfig({ packageRoot: root, logger: () => {} });
-  return {
+  const next = {
     ...cfg,
     apiKey: 'test-key',
+    apiKeys: [],
+    activeApiKeys: [],
     studentId: 'TEST123',
     password: 'secret',
-    tunnel: { ...cfg.tunnel, enabled: false, exePath: 'bin/zju-connect.exe', idleTimeoutMs: 120000, startTimeoutMs: 3000 },
+    tunnel: { ...cfg.tunnel, enabled: false, directFirst: true, exePath: 'bin/zju-connect.exe', idleTimeoutMs: 120000, startTimeoutMs: 3000 },
     probe: { timeoutMs: 3000, cacheMs: 0 },
     retry: { ...cfg.retry, minDelayMs: 200, maxDelayMs: 5000, emptyStreamRetries: 1, maxRetries: 2 },
     ...overrides,
   };
+  return next;
 }
 
 function stubTunnel(ready = false) {
@@ -1466,7 +1469,7 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.6.0');
+    assert.strictEqual(mf.version, '1.7.0');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
     assert.strictEqual(mf.contributes.views[0].scope, 'global');
@@ -1828,6 +1831,355 @@ async function main() {
       mainMod._internals.resetBridgeToastCooldown();
     } finally {
       gw.close();
+      upServer.close();
+    }
+  });
+
+  await suite('多后端 API Key 配置与面板管理（优先级/脱敏/保留原 Key/单 Key 兼容/directFirst）', async () => {
+    const configAdmin = require(path.join(root, 'lib/config-admin.js'));
+    const { normalizeApiKeys, getActiveApiKeys, maskApiKey } = require(path.join(root, 'lib/config.js'));
+    const dataDir = tempDir('api-pool-admin');
+    const pkgDir = tempDir('api-pool-pkg');
+
+    // 1. 旧版单 apiKey 向后兼容
+    fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({
+      studentId: '20240001',
+      password: 'vpn-secret-password',
+      apiKey: 'demo-legacy-single-001',
+    }, null, 2));
+    const legacyCfg = loadConfig({ packageRoot: pkgDir, dataPath: dataDir, logger: () => {} });
+    assert.strictEqual(legacyCfg.tunnel.directFirst, true, 'tunnel.directFirst 默认应为 true');
+    assert.strictEqual(legacyCfg.apiKeys.length, 1);
+    assert.strictEqual(legacyCfg.apiKeys[0].apiKey, 'demo-legacy-single-001');
+    assert.strictEqual(legacyCfg.activeApiKeys.length, 1);
+    assert.strictEqual(legacyCfg.activeApiKeys[0].priority, 1);
+
+    // 2. readPanel 永不泄露明文凭据，提供掩码与启停数量
+    const view1 = configAdmin.readPanel({ packageRoot: pkgDir, dataPath: dataDir });
+    const serializedView1 = JSON.stringify(view1);
+    assert.ok(!serializedView1.includes('demo-legacy-single-001'), 'readPanel 不得返回明文 apiKey');
+    assert.ok(!serializedView1.includes('vpn-secret-password'), 'readPanel 不得返回明文 password');
+    assert.strictEqual(view1.hasPassword, true);
+    assert.strictEqual(view1.hasApiKey, true);
+    assert.strictEqual(view1.activeApiKeyCount, 1);
+    assert.strictEqual(view1.directFirst, true);
+    assert.strictEqual(view1.apiKeys.length, 1);
+    assert.strictEqual(view1.apiKeys[0].maskedKey, maskApiKey('demo-legacy-single-001'));
+    assert.strictEqual(view1.apiKeys[0].hasKey, true);
+
+    // 3. savePanel：添加多把 Key、禁用中间项、关闭 directFirst
+    const save1 = configAdmin.savePanel({ packageRoot: pkgDir, dataPath: dataDir }, {
+      directFirst: false,
+      apiKeys: [
+        { id: 'k-main', label: '主力账号', apiKey: 'demo-key-alpha-1111', enabled: true },
+        { id: 'k-paused', label: '暂停账号', apiKey: 'demo-key-beta-2222', enabled: false },
+        { id: 'k-backup', label: '备用账号', apiKey: 'demo-key-gamma-3333', enabled: true },
+      ],
+    });
+    assert.strictEqual(save1.ok, true, `首次保存多 Key 应成功: ${JSON.stringify(save1.errors)}`);
+
+    // 4. 调序 + 改备注 + 启用，但 apiKey 留空 -> 按 id 保留原明文 Key，同时密码不受影响
+    const save2 = configAdmin.savePanel({ packageRoot: pkgDir, dataPath: dataDir }, {
+      apiKeys: [
+        { id: 'k-backup', label: '升为主力', apiKey: '', enabled: true },
+        { id: 'k-main', label: '降为备用', apiKey: '', enabled: true },
+        { id: 'k-paused', label: '仍暂停', apiKey: '', enabled: false },
+      ],
+    });
+    assert.strictEqual(save2.ok, true, `留空 Key 调序保存应成功: ${JSON.stringify(save2.errors)}`);
+    const reloaded = loadConfig({ packageRoot: pkgDir, dataPath: dataDir, logger: () => {} });
+    assert.strictEqual(reloaded.password, 'vpn-secret-password', 'VPN 密码保持单填且不受 API 池编辑影响');
+    assert.strictEqual(reloaded.tunnel.directFirst, false);
+    assert.deepStrictEqual(
+      reloaded.activeApiKeys.map((k) => [k.id, k.label, k.apiKey, k.priority]),
+      [
+        ['k-backup', '升为主力', 'demo-key-gamma-3333', 1],
+        ['k-main', '降为备用', 'demo-key-alpha-1111', 2],
+      ],
+    );
+    assert.strictEqual(reloaded.apiKey, 'demo-key-gamma-3333', '兼容主 apiKey 同步指向当前 #1 启用项');
+
+    // 5. 新增项缺 Key 必须报错且拒绝落盘
+    const saveBad = configAdmin.savePanel({ packageRoot: pkgDir, dataPath: dataDir }, {
+      apiKeys: [{ id: 'k-new-empty', label: '空项', apiKey: '', enabled: true }],
+    });
+    assert.strictEqual(saveBad.ok, false);
+    assert.ok(saveBad.errors.some((e) => e.includes('缺少 API Key')));
+
+    // 6. 全部禁用时 activeApiKeys 为空且给出明确告警
+    const saveAllDisabled = configAdmin.savePanel({ packageRoot: pkgDir, dataPath: dataDir }, {
+      apiKeys: [{ id: 'k-backup', label: '已停用', apiKey: '', enabled: false }],
+    });
+    assert.strictEqual(saveAllDisabled.ok, true);
+    const disabledCfg = loadConfig({ packageRoot: pkgDir, dataPath: dataDir, logger: () => {} });
+    assert.strictEqual(disabledCfg.activeApiKeys.length, 0);
+    assert.ok(disabledCfg.warnings.some((w) => w.includes('禁用')));
+    assert.deepStrictEqual(getActiveApiKeys({ apiKeys: normalizeApiKeys(['dup-1', 'dup-1']) }).length, 1, '重复 Key 自动去重');
+  });
+
+  await suite('多后端 API Key 额度用尽无状态优先级轮询与非额度错误透传', async () => {
+    // A. isQuotaExhausted / isCapacityFailure 严格边界判定
+    assert.strictEqual(retryLib.isQuotaExhausted({ status: 429, bodyText: JSON.stringify({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } }) }), true);
+    assert.strictEqual(retryLib.isQuotaExhausted({ status: 402, bodyText: JSON.stringify({ error: { message: '账户余额不足，请充值' } }) }), true);
+    assert.strictEqual(retryLib.isQuotaExhausted({ status: 403, bodyText: JSON.stringify({ error: { code: 'quota_exceeded', message: '今日额度已用尽' } }) }), true);
+    assert.strictEqual(retryLib.isCapacityFailure({ status: 429, bodyText: JSON.stringify({ error: { code: 'insufficient_quota', message: 'quota exhausted' } }) }), false, '额度用尽不得误走同 Key 冷却重试');
+
+    // 非额度错误不得误判为额度用尽
+    assert.strictEqual(retryLib.isQuotaExhausted({ status: 401, bodyText: JSON.stringify({ error: { code: 'invalid_api_key', message: 'Invalid API key' } }) }), false);
+    assert.strictEqual(retryLib.isQuotaExhausted({ status: 400, bodyText: JSON.stringify({ error: { code: 'invalid_request_error', message: 'bad param' } }) }), false);
+    assert.strictEqual(retryLib.isQuotaExhausted({ status: 403, bodyText: JSON.stringify({ error: { code: 'permission_denied', message: 'model forbidden' } }) }), false);
+    assert.strictEqual(retryLib.isQuotaExhausted({ status: 404, bodyText: JSON.stringify({ error: { code: 'model_not_found', message: 'not found' } }) }), false);
+    assert.strictEqual(retryLib.isQuotaExhausted({ status: 500, bodyText: JSON.stringify({ error: { message: 'internal server error' } }) }), false);
+    assert.strictEqual(retryLib.isQuotaExhausted({ status: 429, bodyText: JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'Too many requests, retry after 1s' } }) }), false);
+    assert.strictEqual(retryLib.isCapacityFailure({ status: 429, bodyText: JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'Too many requests, retry after 1s' } }) }), true);
+    assert.strictEqual(retryLib.isQuotaExhausted({ status: 429, bodyText: JSON.stringify({ error: { type: 'upstream_client_error_circuit_open', code: 'circuit.open', retry_after_seconds: 10 } }) }), false);
+    assert.strictEqual(retryLib.isQuotaExhausted({ status: 403, bodyText: '<html><body>quota exceeded</body></html>' }), false);
+
+    // B. 端到端网关测试：无状态按优先级轮询、跳过停用项、全部耗尽返回、非额度不切 Key
+    const authLog = [];
+    let mode = 'failover_to_3';
+    let rateLimitHits = 0;
+    const upServer = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const url = (req.url || '/').split('?')[0];
+        if (url === '/v1/models') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ data: [{ id: 'm-test' }] }));
+          return;
+        }
+        const auth = req.headers.authorization || '';
+        authLog.push(auth);
+        if (mode === 'failover_to_3') {
+          if (auth === 'Bearer pool-key-1') {
+            res.writeHead(429, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } }));
+            return;
+          }
+          if (auth === 'Bearer pool-key-3') {
+            res.writeHead(402, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: '今日额度已用尽' } }));
+            return;
+          }
+          if (auth === 'Bearer pool-key-4') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, used: auth }));
+            return;
+          }
+        } else if (mode === 'key1_recovered') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, used: auth }));
+          return;
+        } else if (mode === 'all_exhausted') {
+          res.writeHead(429, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'quota_exhausted', message: `账号 ${auth} 额度已用尽` } }));
+          return;
+        } else if (mode === 'non_quota_401') {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'invalid_api_key', message: 'Invalid API key' } }));
+          return;
+        } else if (mode === 'non_quota_400') {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'invalid_request_error', message: 'bad request param' } }));
+          return;
+        } else if (mode === 'non_quota_403') {
+          res.writeHead(403, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'permission_denied', message: 'model not allowed' } }));
+          return;
+        } else if (mode === 'non_quota_500') {
+          res.writeHead(500, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'backend crash' } }));
+          return;
+        } else if (mode === 'rate_limit_429') {
+          rateLimitHits += 1;
+          if (rateLimitHits === 1) {
+            res.writeHead(429, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'Too many requests', retry_after_seconds: 0.25 } }));
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, used: auth }));
+          return;
+        }
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: `unexpected ${mode} ${auth}` } }));
+      });
+    });
+    await new Promise((r) => upServer.listen(0, '127.0.0.1', r));
+    const upPort = upServer.address().port;
+
+    let currentCfg = baseConfig({
+      baseUrl: `http://127.0.0.1:${upPort}/v1`,
+      apiKeys: [
+        { id: 'a1', label: '主力', apiKey: 'pool-key-1', enabled: true },
+        { id: 'a2', label: '停用', apiKey: 'pool-key-2', enabled: false },
+        { id: 'a3', label: '备1', apiKey: 'pool-key-3', enabled: true },
+        { id: 'a4', label: '备2', apiKey: 'pool-key-4', enabled: true },
+      ],
+    });
+    const gw = createGateway({ getConfig: () => currentCfg, log: () => {}, tunnel: stubTunnel(false) });
+    await gw.listen([0]);
+    try {
+      // 场景 1: #1 429 额度用尽 -> 跳过停用的 #2 -> #3 402 余额不足 -> #4 成功
+      const r1 = await request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-test', messages: [] } });
+      assert.strictEqual(r1.status, 200);
+      assert.strictEqual(JSON.parse(r1.text).used, 'Bearer pool-key-4');
+      assert.deepStrictEqual(authLog, ['Bearer pool-key-1', 'Bearer pool-key-3', 'Bearer pool-key-4']);
+      assert.strictEqual(gw.stats.apiKeyFailovers, 2);
+      assert.strictEqual(gw.statusSnapshot().apiPool.active, 3);
+      assert.strictEqual(gw.statusSnapshot().apiPool.total, 4);
+      assert.strictEqual(gw.statusSnapshot().lastRequest.apiKeyFailovers, 2);
+
+      // 场景 2: 无状态验证——下一次请求必须重新从 #1 开始（#1 恢复后一次命中）
+      authLog.length = 0;
+      mode = 'key1_recovered';
+      const r2 = await request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-test', messages: [] } });
+      assert.strictEqual(r2.status, 200);
+      assert.strictEqual(JSON.parse(r2.text).used, 'Bearer pool-key-1');
+      assert.deepStrictEqual(authLog, ['Bearer pool-key-1'], '无状态轮询：每次新请求均应从最高优先级 #1 开始');
+
+      // 场景 3: 全部启用 Key 额度用尽 -> 依次试完后原样返回最后的额度用尽错误
+      authLog.length = 0;
+      mode = 'all_exhausted';
+      const r3 = await request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-test', messages: [] } });
+      assert.strictEqual(r3.status, 429);
+      assert.ok(r3.text.includes('Bearer pool-key-4'));
+      assert.deepStrictEqual(authLog, ['Bearer pool-key-1', 'Bearer pool-key-3', 'Bearer pool-key-4']);
+      assert.strictEqual(gw.stats.apiPoolExhausted, 1);
+      assert.strictEqual(gw.statusSnapshot().lastRequest.apiPoolExhausted, true);
+
+      // 场景 4: 非额度错误（401/400/403/500）绝不切 Key，原样返回
+      for (const [m, expectedStatus] of [['non_quota_401', 401], ['non_quota_400', 400], ['non_quota_403', 403], ['non_quota_500', 500]]) {
+        authLog.length = 0;
+        mode = m;
+        const rn = await request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-test', messages: [] } });
+        assert.strictEqual(rn.status, expectedStatus, `${m} 应原样返回 ${expectedStatus}`);
+        assert.deepStrictEqual(authLog, ['Bearer pool-key-1'], `${m} 不得切换下一把 API Key`);
+      }
+
+      // 场景 5: 普通 429 限流不切 Key，保持 #1 冷却重试
+      authLog.length = 0;
+      rateLimitHits = 0;
+      mode = 'rate_limit_429';
+      const rRate = await request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-test', messages: [] } });
+      assert.strictEqual(rRate.status, 200);
+      assert.deepStrictEqual(authLog, ['Bearer pool-key-1', 'Bearer pool-key-1'], '普通 429 限流应保持同一 Key 重试而不切 Key');
+
+      // 场景 6: 全部 Key 停用时返回 401 清晰提示
+      currentCfg = baseConfig({
+        baseUrl: `http://127.0.0.1:${upPort}/v1`,
+        apiKeys: [{ id: 'only-off', label: '已停用', apiKey: 'pool-key-1', enabled: false }],
+      });
+      const rOff = await request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-test', messages: [] } });
+      assert.strictEqual(rOff.status, 401);
+      assert.ok(rOff.text.includes('均已禁用'));
+    } finally {
+      gw.close();
+      upServer.close();
+    }
+  });
+
+  await suite('选路规则: directFirst 直连优先、不可用切专属 VPN 与强制专属 VPN 模式', async () => {
+    let modelsMode = 'ok';
+    let modelsHits = 0;
+    const upServer = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const url = (req.url || '/').split('?')[0];
+        if (url === '/v1/models') {
+          modelsHits += 1;
+          if (modelsMode === 'off_campus') {
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+            res.end('<!DOCTYPE html><html><head><title>统一身份认证</title></head><body>请先登录，本系统仅限校内访问</body></html>');
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ data: [{ id: 'm-route' }] }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    await new Promise((r) => upServer.listen(0, '127.0.0.1', r));
+    const upPort = upServer.address().port;
+
+    const makeCountingTunnel = () => {
+      let ensureCalls = 0;
+      let lastReason = '';
+      let isReady = false;
+      return {
+        get ensureCalls() { return ensureCalls; },
+        get lastReason() { return lastReason; },
+        ready: () => isReady,
+        touch: () => {},
+        ensureReady: async (reason = '') => { ensureCalls += 1; lastReason = reason; isReady = true; return true; },
+        stop: async () => { isReady = false; return true; },
+        status: () => ({ state: isReady ? 'ready' : 'stopped', pid: null, idleTimeoutMs: 1200000, external: false, lastError: '' }),
+      };
+    };
+
+    try {
+      // 场景 A: directFirst=true 且直连测试可用 -> 优先直连，绝不启动 VPN 隧道
+      modelsMode = 'ok';
+      modelsHits = 0;
+      const tunA = makeCountingTunnel();
+      const cfgA = baseConfig({
+        baseUrl: `http://127.0.0.1:${upPort}/v1`,
+        tunnel: { enabled: true, directFirst: true, exePath: 'bin/zju-connect.exe', httpBind: '127.0.0.1:11081', idleTimeoutMs: 120000, startTimeoutMs: 3000 },
+        vpnInterface: { bindEnabled: false, namePattern: '', cidrs: [], localAddress: '' },
+      });
+      const gwA = createGateway({ getConfig: () => cfgA, log: () => {}, tunnel: tunA });
+      await gwA.listen([0]);
+      const resA = await request(gwA.stats.port, { path: '/v1/chat/completions', body: { model: 'm-route', messages: [] } });
+      assert.strictEqual(resA.status, 200);
+      assert.strictEqual(modelsHits, 1, 'directFirst=true 应先做直连测试');
+      assert.strictEqual(tunA.ensureCalls, 0, '直连可用时不得启动专属 VPN 隧道');
+      assert.strictEqual(gwA.stats.lastRoute, 'direct');
+      assert.strictEqual(gwA.stats.lastProbe.directUsable, true);
+      gwA.close();
+
+      // 场景 B: directFirst=true 且直连测试不可用（校外登录页）-> 自动切专属 VPN 隧道
+      modelsMode = 'off_campus';
+      modelsHits = 0;
+      const tunB = makeCountingTunnel();
+      const cfgB = baseConfig({
+        baseUrl: `http://127.0.0.1:${upPort}/v1`,
+        tunnel: { enabled: true, directFirst: true, exePath: 'bin/zju-connect.exe', httpBind: '127.0.0.1:11081', idleTimeoutMs: 120000, startTimeoutMs: 3000 },
+        vpnInterface: { bindEnabled: false, namePattern: '', cidrs: [], localAddress: '' },
+      });
+      const gwB = createGateway({ getConfig: () => cfgB, log: () => {}, tunnel: tunB });
+      await gwB.listen([0]);
+      const resB = await request(gwB.stats.port, { path: '/v1/chat/completions', body: { model: 'm-route', messages: [] } });
+      assert.strictEqual(resB.status, 200);
+      assert.strictEqual(modelsHits, 1);
+      assert.strictEqual(tunB.ensureCalls, 1, '直连不可用时应自动拉起专属 VPN 隧道');
+      assert.strictEqual(gwB.stats.lastRoute, 'tunnel');
+      assert.strictEqual(gwB.stats.lastProbe.directUsable, false);
+      gwB.close();
+
+      // 场景 C: directFirst=false -> 即使直连健康也跳过直连探测，强制走专属 VPN 隧道
+      modelsMode = 'ok';
+      modelsHits = 0;
+      const tunC = makeCountingTunnel();
+      const cfgC = baseConfig({
+        baseUrl: `http://127.0.0.1:${upPort}/v1`,
+        tunnel: { enabled: true, directFirst: false, exePath: 'bin/zju-connect.exe', httpBind: '127.0.0.1:11081', idleTimeoutMs: 120000, startTimeoutMs: 3000 },
+        vpnInterface: { bindEnabled: false, namePattern: '', cidrs: [], localAddress: '' },
+      });
+      const gwC = createGateway({ getConfig: () => cfgC, log: () => {}, tunnel: tunC });
+      await gwC.listen([0]);
+      const resC = await request(gwC.stats.port, { path: '/v1/chat/completions', body: { model: 'm-route', messages: [] } });
+      assert.strictEqual(resC.status, 200);
+      assert.strictEqual(modelsHits, 0, 'directFirst=false 时应跳过直连测试');
+      assert.strictEqual(tunC.ensureCalls, 1);
+      assert.strictEqual(tunC.lastReason, 'rule:tunnel-only');
+      assert.strictEqual(gwC.stats.lastRoute, 'tunnel');
+      assert.strictEqual(gwC.statusSnapshot().directFirst, false);
+      gwC.close();
+    } finally {
       upServer.close();
     }
   });

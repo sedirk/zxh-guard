@@ -1,8 +1,9 @@
 {
-  "_说明": "复制为 config.json，再在本机填写学号、统一认证密码和智小航 API Key；不要提交真实凭据。修改后重启插件或托盘以确保生效。",
+  "_说明": "复制为 config.json，再在本机填写学号/统一认证密码（仅本地登录学校 VPN，绝不上传）和智小航 API Key（支持 apiKeys 优先级列表）；不要提交真实凭据。修改后重启插件或托盘以确保生效。",
   "studentId": "",
   "password": "",
   "apiKey": "",
+  "apiKeys": [],
   "baseUrl": "https://token.nuaa.edu.cn/v1",
   "gatewayPort": 41900,
   "rateLimit": {
@@ -11,6 +12,7 @@
   },
   "tunnel": {
     "enabled": true,
+    "directFirst": true,
     "exePath": "bin/zju-connect.exe",
     "server": "v.nuaa.edu.cn",
     "port": 443,

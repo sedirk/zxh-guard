@@ -14,11 +14,12 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 
-const { loadConfig } = require('./lib/config');
+const { loadConfig, getActiveApiKeys } = require('./lib/config');
 const { scrubProxyEnv, detectSangforInterface, detectTunInterfaces } = require('./lib/net-isolate');
 const { TunnelManager } = require('./lib/tunnel');
 const { createGateway } = require('./lib/gateway');
 const transport = require('./lib/transport');
+const sanitize = require('./lib/sanitize');
 const configAdmin = require('./lib/config-admin');
 const {
   seedPersistedEngine,
@@ -402,8 +403,11 @@ function registerCommands() {
       const t = snapshot.tunnel || {};
       const cb = snapshot.circuitBreaker || {};
       const cbText = cb.open ? ` · 熔断冷却剩余 ${Math.ceil((cb.remainingMs || 0) / 1000)}s` : '';
+      const pool = snapshot.apiPool || { active: snapshot.apiKeyPresent ? 1 : 0, failovers: 0 };
+      const routeRuleText = snapshot.directFirst === false ? '专属 VPN 优先' : '直连优先（不可用切 VPN）';
       await toast(
         `智小航网关 127.0.0.1:${snapshot.port} · 限流 ${snapshot.rateLimit.rpm}RPM（排队 ${snapshot.rateLimit.waiting}）${cbText}\n`
+        + `后端 API 池: ${pool.active} 个启用（额度切换 ${pool.failovers || 0} 次） · 选路规则: ${routeRuleText}\n`
         + `隧道 ${t.state}${t.pid ? ` (pid ${t.pid})` : ''}${t.external ? ' [复用外部实例]' : ''} · 闲置 ${Math.round((t.idleTimeoutMs || 0) / 60000)} 分钟自动关闭\n`
         + `${describeRoute()}\n`
         + `请求 ${snapshot.counters.requests} · 协议桥接 ${snapshot.counters.responsesBridged || 0}${snapshot.counters.responsesFallbacks ? `（回退 ${snapshot.counters.responsesFallbacks}）` : ''} · 脱敏 ${snapshot.counters.outboundRewrites || 0} · 熔断等待 ${snapshot.counters.circuitWaits || 0} · 超限拦截 ${snapshot.counters.inputTooLongBlocked || 0} · 净化 ${snapshot.counters.sanitized} · 429 重试 ${snapshot.counters.retries429}\n`
@@ -423,24 +427,38 @@ function registerCommands() {
       if (!gateway) { await toast('智小航: 网关未启动', 'warning'); return; }
       gateway.resetAgents();
       const nic = detectSangforInterface(config.vpnInterface);
+      const activeKeys = getActiveApiKeys(config);
+      const probeKey = activeKeys[0] ? activeKeys[0].apiKey : config.apiKey;
+      const directFirst = config.tunnel.directFirst !== false;
       const direct = await transport.probeEndpoint({
         baseUrl: config.baseUrl,
-        apiKey: config.apiKey,
+        apiKey: probeKey,
         timeoutMs: config.probe.timeoutMs,
         agent: transport.createDirectAgent({ localAddress: nic ? nic.address : null }),
       });
+      const directOffCampus = sanitize.looksOffCampus(direct.sample || '', config.sanitize);
+      const directUsable = Boolean(direct.ok && !directOffCampus);
+      const serverReachable5xx = Boolean(direct.serverError && !directOffCampus);
       let tunnelLine = '未启用';
-      if (config.tunnel.enabled) {
+      let selectedLine = '直连';
+      if (directFirst && (directUsable || serverReachable5xx)) {
+        tunnelLine = '待机（直连可用，未启动）';
+        selectedLine = nic ? `直连（绑定 ${nic.name}）` : '校园网直连';
+      } else if (config.tunnel.enabled) {
         const ok = await tunnel.ensureReady('diagnostic command');
         tunnelLine = ok ? '已就绪' : `启动失败（${tunnel.status().lastError.slice(0, 120)}）`;
+        selectedLine = ok ? '专属 VPN 隧道' : '不可用';
+      } else {
+        selectedLine = '不可用（已关闭专属 VPN）';
       }
       await toast(
         `智小航诊断\n`
+        + `选路规则: ${directFirst ? '直连优先，不可用走专属 VPN' : '强制专属 VPN'} → 当前结论: ${selectedLine}\n`
         + `代理环境变量: 已清除 ${proxyEnvRemoved.length} 个${proxyEnvRemoved.length ? `（${proxyEnvRemoved.join(', ')}）` : ''}\n`
-        + `直连探测: ${direct.ok ? 'JSON 可达' : direct.kind}${direct.error ? ` (${direct.error})` : ''} · ${direct.elapsedMs}ms\n`
+        + `直连探测: ${directUsable ? 'JSON 可达' : (directOffCampus ? '校外拦截' : direct.kind)}${direct.error ? ` (${direct.error})` : ''} · ${direct.elapsedMs}ms\n`
         + `官方网卡: ${nic ? `${nic.name} → ${nic.address}` : '未检测到'}\n`
         + `私有隧道: ${tunnelLine}${config.tunnel.enabled ? '' : '（tunnel.enabled=false）'}`,
-        direct.ok ? 'info' : 'warning',
+        (directUsable || selectedLine === '专属 VPN 隧道') ? 'info' : 'warning',
       );
     },
   });
@@ -579,6 +597,8 @@ async function onPanelInvoke(channel, payload) {
       lastProbe: snap.lastProbe,
       apiKeyPresent: snap.apiKeyPresent,
       credentialsPresent: snap.credentialsPresent,
+      directFirst: snap.directFirst,
+      apiPool: snap.apiPool,
       vpnInterface: snap.vpnInterface,
       tunInterfaces: snap.tunInterfaces || [],
       proxyEnvRemoved,
@@ -638,15 +658,21 @@ async function onPanelInvoke(channel, payload) {
     if (gateway) gateway.resetAgents();
     const nic = detectSangforInterface(config.vpnInterface);
     const tunList = detectTunInterfaces();
+    const activeKeys = getActiveApiKeys(config);
+    const probeKey = activeKeys[0] ? activeKeys[0].apiKey : config.apiKey;
+    const directFirst = config.tunnel.directFirst !== false;
     const direct = await transport.probeEndpoint({
       baseUrl: config.baseUrl,
-      apiKey: config.apiKey,
+      apiKey: probeKey,
       timeoutMs: config.probe.timeoutMs,
       agent: transport.createDirectAgent({ localAddress: nic ? nic.address : null }),
     });
+    const directOffCampus = sanitize.looksOffCampus(direct.sample || '', config.sanitize);
+    const directUsable = Boolean(direct.ok && !directOffCampus);
+    const serverReachable5xx = Boolean(direct.serverError && !directOffCampus);
     let tunnelResult = { attempted: false, ok: false, state: tunnel ? tunnel.status().state : 'stopped', hint: '', lastError: '' };
-    const serverReachable5xx = Boolean(direct.serverError);
-    if (!direct.ok && !serverReachable5xx && config.tunnel.enabled) {
+    const shouldTryTunnel = config.tunnel.enabled && (!directFirst || (!directUsable && !serverReachable5xx));
+    if (shouldTryTunnel) {
       if (!tunnel) {
         tunnel = new TunnelManager({
           packageRoot,
@@ -661,17 +687,37 @@ async function onPanelInvoke(channel, payload) {
         const st = tunnel.status();
         tunnelResult = { attempted: true, ok, state: st.state, pid: st.pid, external: st.external, hint: st.hint || '', lastError: st.lastError || '' };
       } else {
-        tunnelResult = { attempted: false, ok: false, state: tunnel.status().state, hint: '当前不在校园网内，需填写学号与校园网密码后才能自动拉起隧道。', lastError: '缺少学号或密码' };
+        tunnelResult = {
+          attempted: false,
+          ok: false,
+          state: tunnel.status().state,
+          hint: directFirst
+            ? '直连不可用（当前不在校园网内），需填写学号与密码以自动走专属 VPN 通道。'
+            : '已关闭直连优先，需填写学号与密码以走专属 VPN 通道。',
+          lastError: '缺少学号或密码',
+        };
       }
     }
+    let selectedRoute = 'unavailable';
+    if (directFirst && (directUsable || serverReachable5xx)) {
+      selectedRoute = nic ? 'nic' : 'direct';
+    } else if (tunnelResult.ok) {
+      selectedRoute = 'tunnel';
+    } else if (directUsable || serverReachable5xx) {
+      selectedRoute = nic ? 'nic' : 'direct';
+    }
     return {
-      ok: Boolean(direct.ok || tunnelResult.ok),
-      direct,
+      ok: Boolean(directUsable || tunnelResult.ok),
+      direct: { ...direct, directUsable, offCampus: directOffCampus },
+      directUsable,
+      directFirst,
+      selectedRoute,
       serverReachable5xx,
       vpnInterface: nic ? { name: nic.name, address: nic.address } : null,
       tunInterfaces: tunList,
       tunnel: tunnelResult,
-      apiKeyPresent: Boolean(config.apiKey),
+      apiKeyPresent: activeKeys.length > 0,
+      activeApiKeyCount: activeKeys.length,
       credentialsPresent: Boolean(config.studentId && config.password),
     };
   }
@@ -756,20 +802,26 @@ function onContextCardItems(input) {
     });
   } else {
     const rl = snap.rateLimit || {};
+    const pool = snap.apiPool || {};
     const routeLabel = snap.lastRoute
-      ? (snap.lastRoute === 'tunnel' ? (zh ? '私有隧道' : 'Tunnel') : (zh ? '校园直连' : 'Direct'))
-      : (zh ? '按需选路' : 'Auto route');
+      ? (snap.lastRoute.startsWith('tunnel') ? (zh ? '专属 VPN' : 'VPN tunnel') : (zh ? '校园直连' : 'Direct'))
+      : (snap.directFirst === false ? (zh ? '专属 VPN' : 'VPN tunnel') : (zh ? '直连优先' : 'Direct-first'));
+    const poolTextZh = (pool.active || 0) > 1
+      ? ` · ${pool.active} 个 API 轮询${pool.failovers ? `（切 ${pool.failovers}）` : ''}`
+      : '';
+    const poolTextEn = (pool.active || 0) > 1
+      ? ` · ${pool.active} API keys${pool.failovers ? ` (${pool.failovers} switched)` : ''}`
+      : '';
     rows.push({
       id: 'gateway',
       title: zh ? `网关运行中 :${snap.port}` : `Gateway active :${snap.port}`,
       detail: zh
-        ? `${routeLabel} · 限流 ${rl.admitted || 0}/${rl.rpm || 28} RPM${rl.waiting ? `（排队 ${rl.waiting}）` : ''} · 累计 ${snap.counters?.requests || 0} 请求`
-        : `${routeLabel} · ${rl.admitted || 0}/${rl.rpm || 28} RPM${rl.waiting ? ` (${rl.waiting} queued)` : ''} · ${snap.counters?.requests || 0} req(s)`,
+        ? `${routeLabel}${poolTextZh} · 限流 ${rl.admitted || 0}/${rl.rpm || 28} RPM${rl.waiting ? `（排队 ${rl.waiting}）` : ''} · 累计 ${snap.counters?.requests || 0} 请求`
+        : `${routeLabel}${poolTextEn} · ${rl.admitted || 0}/${rl.rpm || 28} RPM${rl.waiting ? ` (${rl.waiting} queued)` : ''} · ${snap.counters?.requests || 0} req(s)`,
       status: rl.waiting > 0 ? 'running' : 'completed',
       onSelect: 'open_config',
     });
   }
-
   if (snap) {
     const cb = snap.circuitBreaker || {};
     const counters = snap.counters || {};

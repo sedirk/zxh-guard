@@ -25,13 +25,24 @@ const allowedThirdParty = new Set(['third_party/zju-connect-v1.3.1-source.zip'])
 if (full) allowedThirdParty.add('bin/zju-connect.exe');
 
 const credentials = [];
+function addCredentialVariants(value) {
+  if (typeof value === 'string' && value.length >= 4) {
+    credentials.push(...new Set([value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value), Buffer.from(value).toString('base64')]));
+  }
+}
 const localConfig = path.join(root, 'config.json');
 if (fs.existsSync(localConfig)) {
   const config = parseConfigText(fs.readFileSync(localConfig, 'utf8'));
   for (const key of ['studentId', 'password', 'apiKey']) {
-    const value = config[key];
-    if (typeof value === 'string' && value.length >= 4) {
-      credentials.push(...new Set([value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value), Buffer.from(value).toString('base64')]));
+    addCredentialVariants(config[key]);
+  }
+  if (Array.isArray(config.apiKeys)) {
+    for (const item of config.apiKeys) {
+      if (typeof item === 'string') addCredentialVariants(item);
+      else if (item && typeof item === 'object') {
+        addCredentialVariants(item.apiKey);
+        addCredentialVariants(item.key);
+      }
     }
   }
 }
@@ -64,6 +75,9 @@ function check(name, bytes) {
     const config = JSON.parse(text.replace(/^\uFEFF/, ''));
     for (const key of ['studentId', 'password', 'apiKey']) {
       if (config[key] !== '') failures.push(`${name}: ${key} must be an empty string`);
+    }
+    if (config.apiKeys !== undefined && (!Array.isArray(config.apiKeys) || config.apiKeys.length > 0)) {
+      failures.push(`${name}: apiKeys must be an empty array`);
     }
   }
   if (base === 'LICENSE' && (!/GNU AFFERO GENERAL PUBLIC LICENSE/.test(text) || !/Version 3, 19 November 2007/.test(text))) {
