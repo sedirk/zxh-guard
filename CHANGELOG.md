@@ -1,5 +1,12 @@
 # 变更记录
 
+## 1.9.0
+
+- **自动优先级模式：冻结手动顺序并按周期重置剩余时间自动编排（`lib/config.js` + `lib/config-admin.js` + `lib/quota.js` + `lib/gateway.js` + `main.js` + `renderer/config.html`）**：
+  - 新增 `quota.autoPriorityByReset` 配置项（布尔，默认关闭 `false`）：开启后**无损冻结**用户手动维护的 `apiKeys` 顺序与 `priority`（不改写原配置顺序，关闭后立即原样恢复），运行时按各账号每日周期额度重置剩余时间升序动态编排有效优先级（`effectivePriority`），优先消耗即将重置的周期额度、减少过期浪费。
+  - 确定性回退与正交兼容：对重置时间相同、未查询、已过重置点、缺少 `budget_reset_at` 或仅剩临时额度（`wallet_only`）的账号严格回落至冻结的手动优先级；与 `quota.strategy`（`daily_first` / `priority`）及 `quota.overflowOnRpm`（同层 RPM/429 冷却分流）完全正交兼容。
+  - 观测与界面联动：`GET /quota` 与 `GET /health` 快照同步暴露 `autoPriorityByReset` 与每 Key `effectivePriority`；配置面板策略区新增「自动优先级模式」开关卡片，开启时展示冻结提示条与实时生效队列预览，各行以 `自动#N` + `🔒#原序` 双徽标显示并锁定手动 `↑`/`↓` 调序按钮；PI-Desktop `0.24.0+` 原生会话上下文浮卡同步标注 `按重置自动` 并按有效优先级展示 `自动#N(原#M)`。
+
 ## 1.8.0
 
 - **实时算力额度查询与主动智能选 Key 调度（`lib/quota.js` + `lib/config.js` + `lib/config-admin.js` + `lib/gateway.js`）**：

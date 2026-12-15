@@ -878,8 +878,10 @@ function onContextCardItems(input) {
       const qStatus = (allExhausted || lowCritical) ? 'failed' : (lowWarn ? 'running' : 'completed');
       const resetPartZh = qs.earliestResetCountdown ? ` · 重置 ${qs.earliestResetCountdown}` : '';
       const resetPartEn = qs.earliestResetCountdown ? ` · reset ${qs.earliestResetCountdown}` : '';
-      const stratZh = q.strategy === 'priority' ? '按优先级' : '周期优先';
-      const stratEn = q.strategy === 'priority' ? 'priority' : 'daily-first';
+      const autoSuffixZh = q.autoPriorityByReset ? '·按重置自动' : '';
+      const autoSuffixEn = q.autoPriorityByReset ? ' · auto-reset' : '';
+      const stratZh = (q.strategy === 'priority' ? '按优先级' : '周期优先') + autoSuffixZh;
+      const stratEn = (q.strategy === 'priority' ? 'priority' : 'daily-first') + autoSuffixEn;
       rows.push({
         id: 'quota',
         title: allExhausted
@@ -894,14 +896,29 @@ function onContextCardItems(input) {
         onSelect: 'open_config',
       });
       const enabledKeys = Array.isArray(q.keys) ? q.keys.filter((k) => k && k.enabled) : [];
+      if (q.autoPriorityByReset) {
+        enabledKeys.sort((a, b) => {
+          const ea = Number.isFinite(Number(a.effectivePriority)) ? Number(a.effectivePriority) : Infinity;
+          const eb = Number.isFinite(Number(b.effectivePriority)) ? Number(b.effectivePriority) : Infinity;
+          if (ea !== eb) return ea - eb;
+          return (Number(a.priority) || 0) - (Number(b.priority) || 0);
+        });
+      }
       if (enabledKeys.length >= 2) {
         for (const k of enabledKeys) {
           const suffix = k.maskedKey ? String(k.maskedKey).slice(-4) : '';
-          const keyName = k.label
+          const effRank = Number.isFinite(Number(k.effectivePriority)) ? Number(k.effectivePriority) : null;
+          const effPrefix = (q.autoPriorityByReset && effRank !== null)
+            ? (zh
+              ? `自动#${effRank}${effRank !== k.priority ? `(原#${k.priority})` : ''} `
+              : `Auto #${effRank}${effRank !== k.priority ? ` (was #${k.priority})` : ''} `)
+            : '';
+          const baseName = k.label
             ? `${k.label}${suffix ? ` (…${suffix})` : ''}`
             : (suffix ? `#${k.priority} …${suffix}` : `#${k.priority}`);
-          const activeMark = k.active ? (zh ? ' · 当前' : ' · active') : '';
+          const keyName = `${effPrefix}${baseName}`;
           const kq = k.quota;
+          const activeMark = k.active ? (zh ? ' · 当前' : ' · active') : '';
           const krl = k.rateLimit;
           const rpmText = krl
             ? `${krl.admitted || 0}/${krl.rpm || 28} RPM${krl.cooldownRemainingMs > 0 ? (zh ? `（冷却 ${Math.ceil(krl.cooldownRemainingMs / 1000)}s）` : ` (cooldown ${Math.ceil(krl.cooldownRemainingMs / 1000)}s)`) : (krl.waiting > 0 ? (zh ? `（排队 ${krl.waiting}）` : ` (${krl.waiting} queued)`) : '')}`

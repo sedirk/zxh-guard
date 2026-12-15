@@ -13,6 +13,7 @@
   "quota": {
     "enabled": true,
     "strategy": "daily_first",
+    "autoPriorityByReset": false,
     "overflowOnRpm": false,
     "cacheMs": 60000,
     "timeoutMs": 6000

@@ -372,6 +372,77 @@
     background: rgba(148, 163, 184, 0.14);
     color: #94a3b8;
   }
+  .api-rank-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+  }
+  .api-rank.auto {
+    background: rgba(16, 185, 129, 0.18);
+    color: #6ee7b7;
+    border: 1px solid rgba(16, 185, 129, 0.34);
+  }
+  .api-rank.frozen {
+    background: rgba(148, 163, 184, 0.12);
+    color: #94a3b8;
+    border: 1px dashed rgba(148, 163, 184, 0.28);
+    font-weight: 500;
+  }
+  .auto-order-banner {
+    display: none;
+    flex-direction: column;
+    gap: 5px;
+    padding: 8px 11px;
+    background: rgba(16, 185, 129, 0.08);
+    border-bottom: 1px solid rgba(16, 185, 129, 0.22);
+    font-size: 11px;
+    color: #d1fae5;
+  }
+  .auto-order-banner.open { display: flex; }
+  .auto-order-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .auto-order-title {
+    font-weight: 600;
+    color: #6ee7b7;
+  }
+  .auto-order-sub {
+    color: #94a3b8;
+    font-size: 10.5px;
+  }
+  .auto-order-preview {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    color: #cfcfd6;
+    line-height: 1.5;
+  }
+  .auto-order-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid rgba(110, 231, 183, 0.26);
+    color: #e2e8f0;
+    font-size: 10.5px;
+    white-space: nowrap;
+  }
+  .auto-order-chip.muted {
+    border-color: rgba(148, 163, 184, 0.24);
+    color: #94a3b8;
+  }
+  .auto-order-arrow {
+    color: #64748b;
+    font-size: 10.5px;
+  }
   .api-label-input {
     flex: 0 1 118px;
     min-width: 86px;
@@ -431,6 +502,9 @@
     grid-template-columns: 1fr 1fr;
     gap: 10px;
     margin-top: 8px;
+  }
+  .api-policy-wide {
+    grid-column: 1 / -1;
   }
   @media (max-width: 600px) {
     .api-policy-grid { grid-template-columns: 1fr; }
@@ -595,6 +669,13 @@
             </div>
             <span class="quota-summary-meta" id="quotaUpdatedAt">未查询</span>
           </div>
+          <div id="autoOrderBanner" class="auto-order-banner">
+            <div class="auto-order-head">
+              <span class="auto-order-title">🔒 已冻结手动顺序 · 按周期重置剩余时间自动编排</span>
+              <span class="auto-order-sub">关闭下方开关即无损恢复原手动顺序</span>
+            </div>
+            <div id="autoOrderPreview" class="auto-order-preview"></div>
+          </div>
           <div id="apiPoolList" class="api-pool"></div>
           <div class="api-add-footer" id="apiAddFooter">
             <div class="api-add-title">添加新账号 / API Key（支持添加多个账号联合调度）</div>
@@ -623,6 +704,19 @@
               </span>
               <span class="switch-toggle">
                 <input id="rpmOverflowEnabled" type="checkbox">
+                <span class="switch-slider"></span>
+              </span>
+            </label>
+          </div>
+          <div class="field api-policy-wide">
+            <label style="margin-bottom:4px;">自动优先级模式（按重置剩余时间编排）</label>
+            <label class="switch-card" for="autoPriorityByReset">
+              <span class="switch-card-text">
+                <span class="switch-card-title">开启后冻结已设置的手动顺序，按周期重置剩余时间自动编排</span>
+                <span class="hint">默认关闭。开启后将冻结并保留上方账号顺序（↑/↓ 锁定），优先消耗距离下次重置最近的周期额度以减少过期浪费；无重置时间或仅剩临时额度时按冻结顺序兜底，关闭后立即恢复原手动顺序。</span>
+              </span>
+              <span class="switch-toggle">
+                <input id="autoPriorityByReset" type="checkbox">
                 <span class="switch-slider"></span>
               </span>
             </label>
@@ -1060,6 +1154,146 @@
     }
   }
 
+  function isAutoPriorityEnabled() {
+    return Boolean($('autoPriorityByReset') && $('autoPriorityByReset').checked);
+  }
+
+  function computeAutoPriorityPreview() {
+    const strategyEl = $('quotaStrategy');
+    const strategy = (strategyEl && strategyEl.value === 'priority') ? 'priority' : 'daily_first';
+    const nowMs = Date.now();
+    const tierForState = (state) => {
+      if (state === 'exhausted') return 99;
+      if (strategy === 'daily_first') {
+        if (state === 'daily') return 0;
+        if (state === 'unknown') return 1;
+        if (state === 'wallet_only') return 2;
+      }
+      return 0;
+    };
+    const list = [];
+    let hasAnyReset = false;
+    apiPoolState.forEach((item, idx) => {
+      if (!item || item.enabled === false) return;
+      const info = findQuotaKeyInfo(item.id);
+      const state = info && info.state ? info.state : 'unknown';
+      const q = info && info.quota ? info.quota : null;
+      const resetAtMs = q && Number.isFinite(Number(q.resetAtMs)) ? Number(q.resetAtMs) : NaN;
+      const hasReset = state === 'daily' && Number.isFinite(resetAtMs) && resetAtMs > nowMs;
+      if (hasReset) hasAnyReset = true;
+      list.push({
+        id: item.id,
+        label: (item.label || '').trim() || ('#' + (idx + 1)),
+        manualRank: idx + 1,
+        idx,
+        state,
+        tier: tierForState(state),
+        resetSortKey: hasReset ? resetAtMs : Infinity,
+        countdown: hasReset && q && q.countdown ? q.countdown : '',
+        hasReset,
+      });
+    });
+    list.sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      if (a.resetSortKey !== b.resetSortKey) return a.resetSortKey - b.resetSortKey;
+      return a.idx - b.idx;
+    });
+    const rankById = new Map();
+    list.forEach((entry, i) => {
+      entry.effectiveRank = i + 1;
+      rankById.set(entry.id, i + 1);
+    });
+    return { rankById, ordered: list, hasAnyReset };
+  }
+
+  function renderAutoOrderBanner(preview) {
+    const banner = $('autoOrderBanner');
+    const previewEl = $('autoOrderPreview');
+    if (!banner || !previewEl) return;
+    const autoMode = isAutoPriorityEnabled();
+    if (!autoMode || apiPoolState.length === 0) {
+      banner.classList.remove('open');
+      previewEl.innerHTML = '';
+      return;
+    }
+    banner.classList.add('open');
+    previewEl.innerHTML = '';
+    const ordered = preview && Array.isArray(preview.ordered) ? preview.ordered : [];
+    if (ordered.length === 0) {
+      const empty = document.createElement('span');
+      empty.textContent = '当前没有已启用的账号，启用后将按周期重置时间自动编排。';
+      previewEl.appendChild(empty);
+      return;
+    }
+    const prefix = document.createElement('span');
+    prefix.textContent = '生效顺序：';
+    previewEl.appendChild(prefix);
+    ordered.forEach((entry, i) => {
+      if (i > 0) {
+        const arrow = document.createElement('span');
+        arrow.className = 'auto-order-arrow';
+        arrow.textContent = '→';
+        previewEl.appendChild(arrow);
+      }
+      const chip = document.createElement('span');
+      chip.className = 'auto-order-chip' + (entry.hasReset ? '' : ' muted');
+      const suffix = entry.countdown
+        ? (' (' + entry.countdown + ')')
+        : (entry.state === 'wallet_only'
+          ? ' (仅临时·兜底)'
+          : (entry.state === 'exhausted' ? ' (耗尽)' : ' (原序兜底)'));
+      chip.textContent = '#' + entry.effectiveRank + ' ' + entry.label + suffix;
+      chip.title = '自动顺位 #' + entry.effectiveRank + ' · 已冻结手动顺位 #' + entry.manualRank;
+      previewEl.appendChild(chip);
+    });
+    if (!preview || !preview.hasAnyReset) {
+      const note = document.createElement('span');
+      note.className = 'auto-order-sub';
+      note.textContent = '（点击「刷新额度」同步重置时间后自动排序，未同步前按冻结顺序兜底）';
+      previewEl.appendChild(note);
+    }
+  }
+
+  function updateApiPoolRanks() {
+    const autoMode = isAutoPriorityEnabled();
+    const preview = autoMode ? computeAutoPriorityPreview() : null;
+    renderAutoOrderBanner(preview);
+    const listEl = $('apiPoolList');
+    if (!listEl) return;
+    const groups = listEl.querySelectorAll('.api-rank-group[data-rank-key-id]');
+    groups.forEach((groupEl) => {
+      const keyId = groupEl.getAttribute('data-rank-key-id');
+      const manualRank = Number(groupEl.getAttribute('data-manual-rank')) || 1;
+      const item = apiPoolState.find((x) => x && x.id === keyId);
+      groupEl.innerHTML = '';
+      if (!autoMode) {
+        const rank = document.createElement('span');
+        rank.className = 'api-rank';
+        rank.textContent = '#' + manualRank;
+        groupEl.appendChild(rank);
+        return;
+      }
+      const effRank = preview && preview.rankById ? preview.rankById.get(keyId) : null;
+      if (item && item.enabled !== false && Number.isFinite(effRank)) {
+        const autoBadge = document.createElement('span');
+        autoBadge.className = 'api-rank auto';
+        autoBadge.textContent = '自动#' + effRank;
+        autoBadge.title = '按周期重置时间自动编排后的生效优先级';
+        groupEl.appendChild(autoBadge);
+      } else {
+        const offBadge = document.createElement('span');
+        offBadge.className = 'api-rank';
+        offBadge.textContent = '停用';
+        groupEl.appendChild(offBadge);
+      }
+      const frozenBadge = document.createElement('span');
+      frozenBadge.className = 'api-rank frozen';
+      frozenBadge.textContent = '🔒#' + manualRank;
+      frozenBadge.title = '已冻结的手动顺序（关闭自动优先级模式后恢复）';
+      groupEl.appendChild(frozenBadge);
+    });
+  }
+
   function refreshApiPoolQuotaLines() {
     const listEl = $('apiPoolList');
     if (!listEl) return;
@@ -1069,11 +1303,13 @@
       const item = apiPoolState.find((x) => x && x.id === keyId);
       if (item) fillQuotaLine(lineEl, item);
     });
+    updateApiPoolRanks();
   }
 
   function renderApiPool() {
     const listEl = $('apiPoolList');
     if (!listEl) return;
+    const autoMode = isAutoPriorityEnabled();
     listEl.innerHTML = '';
     if (apiPoolState.length === 0) {
       const empty = document.createElement('div');
@@ -1082,6 +1318,7 @@
       listEl.appendChild(empty);
       updateApiPoolHint();
       renderQuotaSummary(cachedQuotaSnap);
+      renderAutoOrderBanner(null);
       return;
     }
     apiPoolState.forEach((item, index) => {
@@ -1091,10 +1328,11 @@
       const mainRow = document.createElement('div');
       mainRow.className = 'api-row-main';
 
-      const rank = document.createElement('span');
-      rank.className = 'api-rank';
-      rank.textContent = '#' + (index + 1);
-      mainRow.appendChild(rank);
+      const rankGroup = document.createElement('span');
+      rankGroup.className = 'api-rank-group';
+      rankGroup.setAttribute('data-rank-key-id', item.id);
+      rankGroup.setAttribute('data-manual-rank', String(index + 1));
+      mainRow.appendChild(rankGroup);
 
       const labelInput = document.createElement('input');
       labelInput.type = 'text';
@@ -1106,6 +1344,7 @@
         item.label = labelInput.value;
         apiPoolDirty = true;
         updateApiPoolHint();
+        if (isAutoPriorityEnabled()) updateApiPoolRanks();
       });
       mainRow.appendChild(labelInput);
 
@@ -1130,10 +1369,10 @@
       upBtn.type = 'button';
       upBtn.className = 'ghost';
       upBtn.textContent = '↑';
-      upBtn.title = '提高优先级';
-      upBtn.disabled = index === 0;
+      upBtn.title = autoMode ? '自动优先级模式已开启，手动顺序已冻结（关闭后可调整）' : '提高优先级';
+      upBtn.disabled = autoMode || index === 0;
       upBtn.addEventListener('click', () => {
-        if (index <= 0) return;
+        if (isAutoPriorityEnabled() || index <= 0) return;
         const tmp = apiPoolState[index - 1];
         apiPoolState[index - 1] = apiPoolState[index];
         apiPoolState[index] = tmp;
@@ -1146,10 +1385,10 @@
       downBtn.type = 'button';
       downBtn.className = 'ghost';
       downBtn.textContent = '↓';
-      downBtn.title = '降低优先级';
-      downBtn.disabled = index === apiPoolState.length - 1;
+      downBtn.title = autoMode ? '自动优先级模式已开启，手动顺序已冻结（关闭后可调整）' : '降低优先级';
+      downBtn.disabled = autoMode || index === apiPoolState.length - 1;
       downBtn.addEventListener('click', () => {
-        if (index >= apiPoolState.length - 1) return;
+        if (isAutoPriorityEnabled() || index >= apiPoolState.length - 1) return;
         const tmp = apiPoolState[index + 1];
         apiPoolState[index + 1] = apiPoolState[index];
         apiPoolState[index] = tmp;
@@ -1194,6 +1433,7 @@
     });
     updateApiPoolHint();
     renderQuotaSummary(cachedQuotaSnap);
+    updateApiPoolRanks();
   }
 
   function absorbNewApiInputs(requireNonEmpty) {
@@ -1442,9 +1682,10 @@
     const directFirst = view ? (view.directFirst !== false) : true;
     const route = gwSnap && gwSnap.lastRoute ? gwSnap.lastRoute : '';
     const strategyText = (view && view.quotaStrategy === 'priority') ? '严格优先级' : '周期额度优先';
+    const autoText = (view && view.autoPriorityByReset) ? '·按重置自动' : '';
     const overflowText = (view && view.rpmOverflowEnabled) ? '·RPM分流开' : '';
     const keySummary = activeCount > 1
-      ? (activeCount + ' 个后端 API（' + strategyText + overflowText + '）')
+      ? (activeCount + ' 个后端 API（' + strategyText + autoText + overflowText + '）')
       : 'API Key 已配置';
     const ruleSummary = directFirst ? '直连优先→不可用切 VPN' : '强制专属 VPN';
     if (!hasKey) {
@@ -1608,6 +1849,9 @@
       if ($('rpmOverflowEnabled')) {
         $('rpmOverflowEnabled').checked = Boolean(view.rpmOverflowEnabled);
       }
+      if ($('autoPriorityByReset')) {
+        $('autoPriorityByReset').checked = Boolean(view.autoPriorityByReset);
+      }
       if (snap && snap.running && snap.quota) {
         cachedQuotaSnap = { running: true, ...snap.quota };
       } else if (snap && snap.running === false) {
@@ -1668,6 +1912,9 @@
     }
     if ($('rpmOverflowEnabled')) {
       payload.rpmOverflowEnabled = Boolean($('rpmOverflowEnabled').checked);
+    }
+    if ($('autoPriorityByReset')) {
+      payload.autoPriorityByReset = Boolean($('autoPriorityByReset').checked);
     }
     if (apiPoolDirty || apiPoolState.length > 0) {
       payload.apiKeys = apiPoolState.map((item) => {
@@ -1921,6 +2168,22 @@
   });
   if ($('refreshQuotaBtn')) {
     $('refreshQuotaBtn').addEventListener('click', () => fetchQuota(true, false));
+  }
+  if ($('autoPriorityByReset')) {
+    $('autoPriorityByReset').addEventListener('change', () => {
+      renderApiPool();
+      show(
+        $('autoPriorityByReset').checked
+          ? '已预览「按重置时间自动编排」并冻结手动顺序，点击「保存凭据并重启网关」后生效。'
+          : '已预览恢复手动优先级顺序，点击「保存凭据并重启网关」后生效。',
+        'ok'
+      );
+    });
+  }
+  if ($('quotaStrategy')) {
+    $('quotaStrategy').addEventListener('change', () => {
+      if (isAutoPriorityEnabled()) updateApiPoolRanks();
+    });
   }
   $('fetchModelsBtn').addEventListener('click', fetchModels);
   $('refreshDiagBtn').addEventListener('click', status);

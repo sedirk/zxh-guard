@@ -1470,7 +1470,7 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.8.0');
+    assert.strictEqual(mf.version, '1.9.0');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
     assert.strictEqual(mf.contributes.views[0].scope, 'global');
@@ -2820,6 +2820,235 @@ async function main() {
       await plugin2.onUnload();
       globalThis.pi = prevPi2;
       fakeUp2.close();
+    }
+  });
+
+  await suite('自动优先级模式: 冻结手动顺序并按周期重置剩余时间自动编排', async () => {
+    const { readPanel, savePanel } = require(path.join(root, 'lib/config-admin.js'));
+    const cfgDir = tempDir('auto-priority-cfg');
+    const cfgOpts = { packageRoot: cfgDir, dataPath: cfgDir };
+    const initView = readPanel(cfgOpts);
+    assert.strictEqual(initView.autoPriorityByReset, false, '默认应关闭自动优先级模式');
+
+    const savedOn = savePanel(cfgOpts, {
+      apiKeys: [
+        { id: 'k1', label: 'sedirk', apiKey: 'sk-auto-k1-aaaa', enabled: true },
+        { id: 'k2', label: '赵宇豪', apiKey: 'sk-auto-k2-bbbb', enabled: true },
+        { id: 'k3', label: 'Accelerator', apiKey: 'sk-auto-k3-cccc', enabled: true },
+        { id: 'k4', label: '杜倍乐', apiKey: 'sk-auto-k4-dddd', enabled: true },
+      ],
+      quotaStrategy: 'daily_first',
+      autoPriorityByReset: true,
+    });
+    assert.strictEqual(savedOn.ok, true, `开启自动优先级保存失败: ${JSON.stringify(savedOn.errors)}`);
+    const viewOn = readPanel(cfgOpts);
+    assert.strictEqual(viewOn.autoPriorityByReset, true);
+    assert.deepStrictEqual(
+      viewOn.apiKeys.map((k) => k.id),
+      ['k1', 'k2', 'k3', 'k4'],
+      '开启自动优先级不得破坏已保存的手动顺序'
+    );
+    const loadedOn = loadConfig(cfgOpts);
+    assert.strictEqual(loadedOn.quota.autoPriorityByReset, true);
+
+    const savedOff = savePanel(cfgOpts, {
+      autoPriorityByReset: false,
+    });
+    assert.strictEqual(savedOff.ok, true);
+    const viewOff = readPanel(cfgOpts);
+    assert.strictEqual(viewOff.autoPriorityByReset, false);
+    assert.deepStrictEqual(
+      viewOff.apiKeys.map((k) => k.id),
+      ['k1', 'k2', 'k3', 'k4'],
+      '关闭自动优先级后应无损保留原手动顺序'
+    );
+
+    // 2. quotaManager 排序、effectivePriority、回退规则与 overflowOnRpm / strategy 组合
+    const baseNow = Date.parse('2026-12-15T14:00:00+08:00');
+    let clock = baseNow;
+    let strategy = 'daily_first';
+    let autoPriorityByReset = true;
+    let overflowOnRpm = false;
+
+    const poolKeys = [
+      { id: 'k1', label: 'sedirk', apiKey: 'sk-auto-k1-aaaa', enabled: true, priority: 1 },
+      { id: 'k2', label: '赵宇豪', apiKey: 'sk-auto-k2-bbbb', enabled: true, priority: 2 },
+      { id: 'k3', label: 'Accelerator', apiKey: 'sk-auto-k3-cccc', enabled: true, priority: 3 },
+      { id: 'k4', label: '杜倍乐', apiKey: 'sk-auto-k4-dddd', enabled: true, priority: 4 },
+    ];
+    const fakePayloads = {
+      k1: { budget_max: 20, budget_spent: 3.018, wallet_balance: 33.473, total_remaining: 50.455, budget_reset_at: new Date(baseNow + (9 * 60 + 56) * 60_000).toISOString() },
+      k2: { budget_max: 20, budget_spent: 0, wallet_balance: 0, total_remaining: 20, budget_reset_at: new Date(baseNow + (23 * 60 + 55) * 60_000).toISOString() },
+      k3: { budget_max: 20, budget_spent: 0, wallet_balance: 0, total_remaining: 20, budget_reset_at: new Date(baseNow + (23 * 60 + 53) * 60_000).toISOString() },
+      k4: { budget_max: 20, budget_spent: 11.317, wallet_balance: 0, total_remaining: 8.683, budget_reset_at: new Date(baseNow + (9 * 60 + 59) * 60_000).toISOString() },
+    };
+    const qm = quotaLib.createQuotaManager({
+      getConfig: () => ({
+        apiKeys: poolKeys,
+        quota: { enabled: true, strategy, autoPriorityByReset, overflowOnRpm, cacheMs: 60_000, timeoutMs: 2_000 },
+      }),
+      now: () => clock,
+      fetchQuota: async (entry) => ({
+        ok: true,
+        status: 200,
+        error: '',
+        quota: quotaLib.parseMePayload(fakePayloads[entry.id]),
+      }),
+      log: () => {},
+    });
+    await qm.refreshAll({ force: true });
+
+    // 2a. 开启自动优先级：按重置剩余时间升序 k1(9h56m) -> k4(9h59m) -> k3(23h53m) -> k2(23h55m)
+    const autoRes = qm.selectCandidates(poolKeys);
+    assert.strictEqual(autoRes.autoPriorityByReset, true);
+    assert.deepStrictEqual(autoRes.candidates.map((k) => k.id), ['k1', 'k4', 'k3', 'k2']);
+
+    // snapshot 保留冻结的手动数组顺序与 priority，同时输出 effectivePriority
+    const snapAuto = qm.snapshot();
+    assert.strictEqual(snapAuto.autoPriorityByReset, true);
+    assert.deepStrictEqual(snapAuto.keys.map((k) => k.id), ['k1', 'k2', 'k3', 'k4']);
+    assert.deepStrictEqual(snapAuto.keys.map((k) => k.priority), [1, 2, 3, 4]);
+    assert.deepStrictEqual(snapAuto.keys.map((k) => k.effectivePriority), [1, 4, 3, 2]);
+
+    // 2b. 关闭自动优先级：立刻无损恢复原手动顺序 k1 -> k2 -> k3 -> k4
+    autoPriorityByReset = false;
+    const manualRes = qm.selectCandidates(poolKeys);
+    assert.strictEqual(manualRes.autoPriorityByReset, false);
+    assert.deepStrictEqual(manualRes.candidates.map((k) => k.id), ['k1', 'k2', 'k3', 'k4']);
+    const snapManual = qm.snapshot();
+    assert.strictEqual(snapManual.autoPriorityByReset, false);
+    assert.deepStrictEqual(snapManual.keys.map((k) => k.effectivePriority), [1, 2, 3, 4]);
+
+    // 2c. 自动优先级 + overflowOnRpm=true：首选 k1 满载时同层分流至自动第二位 k4（而非手动 #2 k2）
+    autoPriorityByReset = true;
+    overflowOnRpm = true;
+    const pacerMap = {
+      k1: { rpm: 28, admitted: 28, waiting: 1, saturated: true, cooldownRemainingMs: 0 },
+      k2: { rpm: 28, admitted: 0, waiting: 0, saturated: false, cooldownRemainingMs: 0 },
+      k3: { rpm: 28, admitted: 0, waiting: 0, saturated: false, cooldownRemainingMs: 0 },
+      k4: { rpm: 28, admitted: 2, waiting: 0, saturated: false, cooldownRemainingMs: 0 },
+    };
+    const ovRes = qm.selectCandidates(poolKeys, { getPacerState: (id) => pacerMap[id] });
+    assert.deepStrictEqual(ovRes.candidates.map((k) => k.id), ['k4', 'k3', 'k2', 'k1']);
+    overflowOnRpm = false;
+
+    // 2d. 边界场景：同重置时间按原序兜底、无 resetAtMs 兜底、wallet_only 不提前动用且按冻结原序、停用项 effectivePriority=null
+    const edgeKeys = [
+      { id: 'e1', label: '仅临时-早重置', apiKey: 'sk-edge-1111', enabled: true, priority: 1 },
+      { id: 'e2', label: '无重置时间', apiKey: 'sk-edge-2222', enabled: true, priority: 2 },
+      { id: 'e3', label: '停用号', apiKey: 'sk-edge-3333', enabled: false, priority: 3 },
+      { id: 'e4', label: '同时间A', apiKey: 'sk-edge-4444', enabled: true, priority: 4 },
+      { id: 'e5', label: '同时间B', apiKey: 'sk-edge-5555', enabled: true, priority: 5 },
+      { id: 'e6', label: '最早周期', apiKey: 'sk-edge-6666', enabled: true, priority: 6 },
+      { id: 'e7', label: '仅临时-晚重置', apiKey: 'sk-edge-7777', enabled: true, priority: 7 },
+    ];
+    const edgePayloads = {
+      e1: { budget_max: 20, budget_spent: 20, wallet_balance: 10, total_remaining: 10, budget_reset_at: new Date(baseNow + 30 * 60_000).toISOString() },
+      e2: { budget_max: 20, budget_spent: 5, wallet_balance: 0, total_remaining: 15 },
+      e3: { budget_max: 20, budget_spent: 0, wallet_balance: 0, total_remaining: 20, budget_reset_at: new Date(baseNow + 5 * 60_000).toISOString() },
+      e4: { budget_max: 20, budget_spent: 10, wallet_balance: 0, total_remaining: 10, budget_reset_at: new Date(baseNow + 120 * 60_000).toISOString() },
+      e5: { budget_max: 20, budget_spent: 10, wallet_balance: 0, total_remaining: 10, budget_reset_at: new Date(baseNow + 120 * 60_000).toISOString() },
+      e6: { budget_max: 20, budget_spent: 15, wallet_balance: 0, total_remaining: 5, budget_reset_at: new Date(baseNow + 60 * 60_000).toISOString() },
+      e7: { budget_max: 20, budget_spent: 20, wallet_balance: 10, total_remaining: 10, budget_reset_at: new Date(baseNow + 10 * 60_000).toISOString() },
+    };
+    let edgeStrategy = 'daily_first';
+    const qmEdge = quotaLib.createQuotaManager({
+      getConfig: () => ({
+        apiKeys: edgeKeys,
+        quota: { enabled: true, strategy: edgeStrategy, autoPriorityByReset: true, overflowOnRpm: false, cacheMs: 60_000, timeoutMs: 2_000 },
+      }),
+      now: () => baseNow,
+      fetchQuota: async (entry) => ({
+        ok: true,
+        status: 200,
+        error: '',
+        quota: quotaLib.parseMePayload(edgePayloads[entry.id]),
+      }),
+      log: () => {},
+    });
+    await qmEdge.refreshAll({ force: true });
+    const activeEdge = edgeKeys.filter((k) => k.enabled);
+    const edgeDf = qmEdge.selectCandidates(activeEdge);
+    // daily 层: e6(60m) -> e4(120m, idx前) -> e5(120m, idx后) -> e2(无reset, 兜底); wallet_only 层按冻结手动顺序: e1 -> e7
+    assert.deepStrictEqual(edgeDf.candidates.map((k) => k.id), ['e6', 'e4', 'e5', 'e2', 'e1', 'e7']);
+    const edgeSnap = qmEdge.snapshot();
+    const e3Snap = edgeSnap.keys.find((k) => k.id === 'e3');
+    assert.strictEqual(e3Snap.effectivePriority, null, '停用账号 effectivePriority 必须为 null');
+    assert.strictEqual(edgeSnap.keys.find((k) => k.id === 'e6').effectivePriority, 1);
+    assert.strictEqual(edgeSnap.keys.find((k) => k.id === 'e1').effectivePriority, 5);
+
+    // priority 策略 + autoPriorityByReset: 有周期重置时间的号仍优先于无重置/仅临时，后者按冻结手动顺序 e1 -> e2 -> e7
+    edgeStrategy = 'priority';
+    const edgePr = qmEdge.selectCandidates(activeEdge);
+    assert.deepStrictEqual(edgePr.candidates.map((k) => k.id), ['e6', 'e4', 'e5', 'e1', 'e2', 'e7']);
+
+    // 3. 浮卡展示与主进程集成验证（按 effectivePriority 排序 + 标注 原#N + 汇总含 按重置自动）
+    const fakeUpAuto = await new Promise((resolve) => {
+      const srv = http.createServer((req, res) => {
+        if (req.url === '/v1/me') {
+          const auth = String(req.headers.authorization || '');
+          res.writeHead(200, { 'content-type': 'application/json' });
+          if (auth.includes('sk-card-auto-1111')) {
+            res.end(JSON.stringify({
+              budget_max: 20,
+              budget_spent: 0,
+              wallet_balance: 0,
+              total_remaining: 20,
+              budget_reset_at: new Date(Date.now() + 20 * 3600_000).toISOString(),
+            }));
+          } else {
+            res.end(JSON.stringify({
+              budget_max: 20,
+              budget_spent: 10,
+              wallet_balance: 0,
+              total_remaining: 10,
+              budget_reset_at: new Date(Date.now() + 2 * 3600_000).toISOString(),
+            }));
+          }
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      srv.listen(0, '127.0.0.1', () => resolve({ port: srv.address().port, close: () => srv.close() }));
+    });
+    const pluginDataAuto = tempDir('quota-card-auto-priority');
+    fs.writeFileSync(path.join(pluginDataAuto, 'config.json'), JSON.stringify({
+      baseUrl: `http://127.0.0.1:${fakeUpAuto.port}/v1`,
+      apiKeys: [
+        { id: 'a1', label: '晚重置号', apiKey: 'sk-card-auto-1111', enabled: true, priority: 1 },
+        { id: 'a2', label: '早重置号', apiKey: 'sk-card-auto-2222', enabled: true, priority: 2 },
+      ],
+      gateway: { host: '127.0.0.1', port: 0 },
+      tunnel: { enabled: false, directFirst: true },
+      quota: { enabled: true, strategy: 'daily_first', autoPriorityByReset: true, overflowOnRpm: false, cacheMs: 60_000, timeoutMs: 2_000 },
+    }), 'utf8');
+    delete require.cache[require.resolve(path.join(root, 'main.js'))];
+    const pluginAuto = require(path.join(root, 'main.js'));
+    const prevPiAuto = globalThis.pi;
+    globalThis.pi = {
+      plugin: { getDataPath: async () => pluginDataAuto },
+      commands: { register: async () => {}, unregister: async () => {} },
+      services: { register: () => {} },
+      ui: { showToast: async () => {} },
+      clipboard: { writeText: async () => {} },
+    };
+    try {
+      await pluginAuto.onLoad();
+      await pluginAuto._internals.startService({ log: () => {} });
+      await pluginAuto.onPanelInvoke('quota:refresh', {});
+
+      const rowsAuto = pluginAuto.onContextCardItems({ id: 'zhixiaohang-guard-status', locale: 'zh-CN' });
+      const qRow = rowsAuto.find((r) => r.id === 'quota');
+      assert.ok(qRow && qRow.detail.includes('按重置自动'), `主卡详情应标注按重置自动，实际: ${qRow && qRow.detail}`);
+      const keyRowsAuto = rowsAuto.filter((r) => String(r.id).startsWith('quota-key-'));
+      assert.strictEqual(keyRowsAuto.length, 2);
+      assert.ok(keyRowsAuto[0].title.includes('自动#1(原#2)') && keyRowsAuto[0].title.includes('早重置号'), `首条应为自动#1早重置号，实际: ${keyRowsAuto[0].title}`);
+      assert.ok(keyRowsAuto[1].title.includes('自动#2(原#1)') && keyRowsAuto[1].title.includes('晚重置号'), `次条应为自动#2晚重置号，实际: ${keyRowsAuto[1].title}`);
+    } finally {
+      await pluginAuto.onUnload();
+      globalThis.pi = prevPiAuto;
+      fakeUpAuto.close();
     }
   });
 
