@@ -350,6 +350,39 @@ async function restartService() {
   return startService();
 }
 
+function stableJson(value) {
+  try { return JSON.stringify(value ?? null); } catch { return ''; }
+}
+
+/** 判断面板保存后哪些层需要重启；仅改策略/自动优先级/API池/限流/脱敏时热生效，绝不打断已连通的隧道与额度缓存。 */
+function classifyConfigChanges(prevCfg, nextCfg) {
+  if (!prevCfg || !nextCfg) {
+    return { needGatewayRestart: true, needTunnelRestart: true, needBrowseRestart: true };
+  }
+  const needGatewayRestart = prevCfg.gatewayPort !== nextCfg.gatewayPort
+    || prevCfg.baseUrl !== nextCfg.baseUrl;
+  const pt = prevCfg.tunnel || {};
+  const nt = nextCfg.tunnel || {};
+  const needTunnelRestart = needGatewayRestart
+    || (prevCfg.studentId || '') !== (nextCfg.studentId || '')
+    || (prevCfg.password || '') !== (nextCfg.password || '')
+    || Boolean(pt.enabled) !== Boolean(nt.enabled)
+    || (pt.directFirst !== false) !== (nt.directFirst !== false)
+    || (pt.protocol || '') !== (nt.protocol || '')
+    || (pt.server || '') !== (nt.server || '')
+    || Number(pt.port || 0) !== Number(nt.port || 0)
+    || (pt.httpBind || '') !== (nt.httpBind || '')
+    || (pt.socksBind || '') !== (nt.socksBind || '')
+    || (pt.exePath || '') !== (nt.exePath || '')
+    || (pt.bindInterface || '') !== (nt.bindInterface || '')
+    || Boolean(pt.skipDomainResource) !== Boolean(nt.skipDomainResource)
+    || stableJson(pt.proxyDomains || []) !== stableJson(nt.proxyDomains || [])
+    || stableJson(pt.extraArgs || []) !== stableJson(nt.extraArgs || []);
+  const needBrowseRestart = needTunnelRestart
+    || stableJson(prevCfg.campusClient || null) !== stableJson(nextCfg.campusClient || null);
+  return { needGatewayRestart, needTunnelRestart, needBrowseRestart };
+}
+
 
 // --------------------------------------------------------------------------
 // 命令
@@ -563,18 +596,30 @@ async function onPanelInvoke(channel, payload) {
     };
   }
   if (channel === 'config:write') {
+    const prevConfig = config;
     const result = configAdmin.savePanel({ packageRoot, dataPath }, payload || {});
     if (!result.ok) return result;
     reloadConfig();
     if (!gateway) return { ...result, restarted: false };
+    const changes = classifyConfigChanges(prevConfig, config);
+    if (!changes.needGatewayRestart && !changes.needTunnelRestart) {
+      if (changes.needBrowseRestart && browseTunnel) {
+        try { await browseTunnel.stop('config reload'); } catch { /* ignore */ }
+        browseTunnel = null;
+      }
+      const livePort = Number(gateway.statusSnapshot().port) || config.gatewayPort;
+      writeStatusFile();
+      log(`配置面板已保存并热生效：${result.changed.join(', ') || '(无变化)'} · 保持网关端口 ${livePort} 与隧道连接`);
+      return { ...result, restarted: false, hotReloaded: true, port: livePort };
+    }
     try {
       const started = await restartService();
       log(`配置面板已保存：${result.changed.join(', ') || '(无变化)'} · 网关重启于端口 ${started.port}`);
-      return { ...result, restarted: true, port: started.port };
+      return { ...result, restarted: true, hotReloaded: false, port: started.port };
     } catch (error) {
       const message = String((error && error.message) || error).slice(0, 200);
       log(`配置已保存，但网关重启失败：${message}`);
-      return { ...result, restarted: false, restartError: message };
+      return { ...result, restarted: false, hotReloaded: false, restartError: message };
     }
   }
   if (channel === 'gateway:status') {
@@ -1139,6 +1184,7 @@ module.exports = {
     setConfig: (value) => { config = value; },
     setDataPath: (value) => { dataPath = value; },
     reloadConfig,
+    classifyConfigChanges,
     providerConfigText,
     startService,
     stopService,

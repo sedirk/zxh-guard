@@ -1470,7 +1470,7 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.9.0');
+    assert.strictEqual(mf.version, '1.9.1');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
     assert.strictEqual(mf.contributes.views[0].scope, 'global');
@@ -3050,6 +3050,219 @@ async function main() {
       globalThis.pi = prevPiAuto;
       fakeUpAuto.close();
     }
+  });
+
+  await suite('热生效与隧道自愈: 自动优先级保存不中断隧道/缓存、stop等端口释放、quota遇11081拒连自动恢复', async () => {
+    // 1) classifyConfigChanges 精细判定
+    delete require.cache[require.resolve(path.join(root, 'main.js'))];
+    const pluginMod = require(path.join(root, 'main.js'));
+    const { classifyConfigChanges } = pluginMod._internals;
+    const cfgA = baseConfig({
+      studentId: 'S1',
+      password: 'P1',
+      quota: { enabled: true, strategy: 'daily_first', autoPriorityByReset: false, overflowOnRpm: false, cacheMs: 60_000, timeoutMs: 2_000 },
+    });
+    const cfgAutoOn = baseConfig({
+      studentId: 'S1',
+      password: 'P1',
+      quota: { enabled: true, strategy: 'daily_first', autoPriorityByReset: true, overflowOnRpm: true, cacheMs: 60_000, timeoutMs: 2_000 },
+    });
+    const diffAuto = classifyConfigChanges(cfgA, cfgAutoOn);
+    assert.strictEqual(diffAuto.needGatewayRestart, false, '开关自动优先级不应重启网关');
+    assert.strictEqual(diffAuto.needTunnelRestart, false, '开关自动优先级不应杀掉运行中的隧道');
+
+    const cfgPwdChanged = baseConfig({ studentId: 'S1', password: 'P2' });
+    assert.strictEqual(classifyConfigChanges(cfgA, cfgPwdChanged).needTunnelRestart, true, '改密码必须重启隧道');
+    const cfgPortChanged = baseConfig({ studentId: 'S1', password: 'P1', gatewayPort: 41909 });
+    assert.strictEqual(classifyConfigChanges(cfgA, cfgPortChanged).needGatewayRestart, true, '改端口必须重启网关');
+
+    // 2) TunnelManager.stop() 必须等待 waitForPortClosed 完成，且并发 ensureReady 必须等待在途 stop 结束
+    let portClosedWaits = 0;
+    let stopReleased = false;
+    let startCheckedAfterRelease = false;
+    const { EventEmitter } = require('node:events');
+    const cfgTun = baseConfig({
+      tunnel: { ...baseConfig().tunnel, enabled: true, httpBind: '127.0.0.1:11991', socksBind: '127.0.0.1:11990', idleTimeoutMs: 60000 },
+    });
+    let tunPortChecks = 0;
+    const tm = new TunnelManager({
+      packageRoot: root,
+      getConfig: () => cfgTun,
+      log: () => {},
+      deps: {
+        spawn: (cmd) => {
+          const c = new EventEmitter();
+          c.pid = 7788;
+          c.stdout = new EventEmitter();
+          c.stderr = new EventEmitter();
+          c.kill = () => {};
+          if (String(cmd).includes('taskkill')) {
+            setTimeout(() => c.emit('exit', 0), 20);
+          }
+          return c;
+        },
+        waitForPort: async () => {
+          tunPortChecks += 1;
+          if (tunPortChecks === 3) startCheckedAfterRelease = stopReleased;
+          return tunPortChecks === 2 || tunPortChecks === 4;
+        },
+        waitForPortClosed: async () => {
+          portClosedWaits += 1;
+          await new Promise((r) => setTimeout(r, 40));
+          stopReleased = true;
+          return true;
+        },
+        connectProbe: async () => true,
+      },
+    });
+    assert.strictEqual(await tm.ensureReady('init'), true);
+    const stopP = tm.stop('config reload');
+    const ensureP = tm.ensureReady('after-stop');
+    await stopP;
+    assert.strictEqual(portClosedWaits, 1, 'stop 必须等待本地隧道端口释放');
+    assert.strictEqual(await ensureP, true);
+    assert.strictEqual(startCheckedAfterRelease, true, '并发 ensureReady 必须等待 stop 释放端口后再探测');
+    tm.disposeIdleTimer();
+
+    // 3) main.js config:write 热生效：开启自动优先级时保持网关端口与已缓存额度，立即算出真实倒计时顺位
+    const hotData = fs.mkdtempSync(path.join(os.tmpdir(), 'zxh-hotreload-'));
+    const nowHot = Date.now();
+    const resetLaterHot = new Date(nowHot + 8 * 3600 * 1000).toISOString();
+    const resetSoonerHot = new Date(nowHot + 45 * 60 * 1000).toISOString();
+    let meHitsHot = 0;
+    const fakeUpHot = http.createServer((req, res) => {
+      if (req.url === '/v1/me') {
+        meHitsHot += 1;
+        const auth = String(req.headers.authorization || '');
+        const isSoon = auth.includes('sk-hot-soon');
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          budget_max: 50,
+          budget_spent: 10,
+          wallet_balance: 5,
+          total_remaining: 45,
+          budget_reset_at: isSoon ? resetSoonerHot : resetLaterHot,
+        }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ object: 'list', data: [] }));
+    });
+    await new Promise((resolve) => fakeUpHot.listen(0, '127.0.0.1', resolve));
+    const hotUpPort = fakeUpHot.address().port;
+    fs.writeFileSync(path.join(hotData, 'config.json'), JSON.stringify({
+      baseUrl: `http://127.0.0.1:${hotUpPort}/v1`,
+      studentId: 'HOT100',
+      password: 'secret-password',
+      apiKeys: [
+        { id: 'h1', label: '晚重置号', apiKey: 'sk-hot-later', enabled: true },
+        { id: 'h2', label: '早重置号', apiKey: 'sk-hot-soon', enabled: true },
+      ],
+      gatewayPort: 41945,
+      tunnel: { enabled: false, directFirst: true },
+      quota: { enabled: true, strategy: 'daily_first', autoPriorityByReset: false, overflowOnRpm: false, cacheMs: 60_000, timeoutMs: 2_000 },
+    }), 'utf8');
+    delete require.cache[require.resolve(path.join(root, 'main.js'))];
+    const pluginHot = require(path.join(root, 'main.js'));
+    const prevPiHot = globalThis.pi;
+    globalThis.pi = {
+      plugin: { getDataPath: async () => hotData },
+      commands: { register: async () => {}, unregister: async () => {} },
+      services: { register: () => {} },
+      ui: { showToast: async () => {} },
+      clipboard: { writeText: async () => {} },
+    };
+    try {
+      await pluginHot.onLoad();
+      const started = await pluginHot._internals.startService({ log: () => {} });
+      const gwBefore = pluginHot._internals.gateway;
+      const qBefore = await pluginHot.onPanelInvoke('quota:refresh', {});
+      assert.strictEqual(qBefore.ok, true);
+      assert.strictEqual(qBefore.summary.knownKeys, 2);
+      assert.strictEqual(qBefore.autoPriorityByReset, false);
+      const hitsBeforeSave = meHitsHot;
+
+      // 开启自动优先级并保存（其余端口/隧道/账密不变）
+      const saveRes = await pluginHot.onPanelInvoke('config:write', {
+        studentId: 'HOT100',
+        gatewayPort: 41945,
+        quotaStrategy: 'daily_first',
+        autoPriorityByReset: true,
+        rpmOverflowEnabled: false,
+        tunnelEnabled: false,
+        directFirst: true,
+      });
+      assert.strictEqual(saveRes.ok, true);
+      assert.strictEqual(saveRes.hotReloaded, true, '开启自动优先级应走热生效而非整机重启');
+      assert.strictEqual(saveRes.restarted, false);
+      assert.strictEqual(saveRes.port, started.port);
+      assert.strictEqual(pluginHot._internals.gateway, gwBefore, '网关实例应保持不变');
+
+      // 缓存未丢，无需重拉即可立即给出按重置倒计时自动排序的结果
+      const qAfter = await pluginHot.onPanelInvoke('quota:status', {});
+      assert.strictEqual(qAfter.ok, true);
+      assert.strictEqual(qAfter.autoPriorityByReset, true);
+      assert.strictEqual(qAfter.summary.knownKeys, 2, '热生效必须保留已有额度缓存');
+      assert.strictEqual(meHitsHot, hitsBeforeSave, '缓存有效时热生效无需额外请求 /v1/me');
+      const h1After = qAfter.keys.find((k) => k.id === 'h1');
+      const h2After = qAfter.keys.find((k) => k.id === 'h2');
+      assert.strictEqual(h2After.effectivePriority, 1, '早重置号应立即排为自动#1');
+      assert.strictEqual(h1After.effectivePriority, 2, '晚重置号应排为自动#2');
+      assert.strictEqual(h1After.priority, 1, '原冻结手动顺序必须保持 #1');
+      assert.strictEqual(h2After.priority, 2, '原冻结手动顺序必须保持 #2');
+    } finally {
+      await pluginHot.onUnload();
+      globalThis.pi = prevPiHot;
+      fakeUpHot.close();
+    }
+
+    // 4) quota 遇到隧道端口 ECONNREFUSED 时自动触发 singleflight 自愈（recoverTunnel=true）并重试成功
+    const healUp = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        budget_max: 20,
+        budget_spent: 4,
+        wallet_balance: 2,
+        total_remaining: 18,
+        budget_reset_at: new Date(Date.now() + 2 * 3600 * 1000).toISOString(),
+      }));
+    });
+    await new Promise((resolve) => healUp.listen(0, '127.0.0.1', resolve));
+    const healUpPort = healUp.address().port;
+    const { createQuotaManager } = require(path.join(root, 'lib/quota.js'));
+    const deadAgent = new http.Agent();
+    deadAgent.createConnection = (_opts, cb) => {
+      const err = new Error('connect ECONNREFUSED 127.0.0.1:11081');
+      err.code = 'ECONNREFUSED';
+      process.nextTick(() => cb(err));
+    };
+    let recoverCalls = 0;
+    const qmHeal = createQuotaManager({
+      getConfig: () => ({
+        baseUrl: `http://127.0.0.1:${healUpPort}/v1`,
+        apiKeys: [
+          { id: 'r1', label: 'A', apiKey: 'sk-r1', enabled: true, priority: 1 },
+          { id: 'r2', label: 'B', apiKey: 'sk-r2', enabled: true, priority: 2 },
+        ],
+        tunnel: { enabled: true, directFirst: true },
+        sanitize: {},
+        quota: { enabled: true, strategy: 'daily_first', autoPriorityByReset: true, cacheMs: 60_000, timeoutMs: 2_000 },
+      }),
+      resolveRoute: async ({ forceTunnel, recoverTunnel } = {}) => {
+        if (recoverTunnel) {
+          recoverCalls += 1;
+          return { kind: 'tunnel', agent: null };
+        }
+        if (forceTunnel) return { kind: 'tunnel', agent: deadAgent };
+        return { kind: 'tunnel', agent: deadAgent };
+      },
+      log: () => {},
+    });
+    const healedSnap = await qmHeal.refreshAll({ force: true, includeDisabled: true });
+    assert.ok(recoverCalls >= 1, '隧道 ECONNREFUSED 必须携带 recoverTunnel=true 触发自愈重连');
+    assert.strictEqual(healedSnap.summary.knownKeys, 2, '隧道自愈后所有账号额度应查询成功');
+    assert.ok(healedSnap.keys.every((k) => !k.error && k.state === 'daily'), '自愈后不应残留 ECONNREFUSED 错误');
+    healUp.close();
   });
 
   const failed = results.filter((r) => !r.ok);

@@ -354,6 +354,9 @@
     color: #a1a1aa;
     line-height: 1.4;
   }
+  .api-row.auto-mode .api-quota-line {
+    padding-left: 2px;
+  }
   .api-quota-line .qsep { color: #52525b; }
   .api-quota-line .qval { color: #d4d4d8; font-variant-numeric: tabular-nums; }
   .api-quota-line .qerr { color: #fca5a5; }
@@ -991,6 +994,16 @@
     }
 
     if ((s.knownKeys || 0) === 0) {
+      const failedKeys = Array.isArray(snap.keys)
+        ? snap.keys.filter((k) => k && k.enabled !== false && k.error)
+        : [];
+      if (!quotaLoading && failedKeys.length > 0) {
+        textEl.textContent = '算力额度：查询失败（' + failedKeys.length + ' 个账号连接异常，点击右侧「刷新额度」重试）';
+        barEl.style.display = 'none';
+        subEl.textContent = String(failedKeys[0].error || '').slice(0, 120);
+        updEl.textContent = '查询失败';
+        return;
+      }
       textEl.textContent = quotaLoading
         ? '算力额度：正在查询 /v1/me…'
         : '算力额度：尚未同步（点击右侧「刷新额度」立即查询）';
@@ -1323,7 +1336,7 @@
     }
     apiPoolState.forEach((item, index) => {
       const row = document.createElement('div');
-      row.className = 'api-row' + (item.enabled === false ? ' disabled' : '');
+      row.className = 'api-row' + (item.enabled === false ? ' disabled' : '') + (autoMode ? ' auto-mode' : '');
 
       const mainRow = document.createElement('div');
       mainRow.className = 'api-row-main';
@@ -1829,7 +1842,8 @@
     }
   }
 
-  async function load(silent) {
+  async function load(silent, opts) {
+    const skipAutoQuota = Boolean(opts && opts.skipAutoQuota);
     if (!silent) show('正在读取配置…');
     try {
       const [view, snap] = await Promise.all([
@@ -1879,7 +1893,7 @@
       updateAuthCard(view, snap);
       if (snap) renderDiagnostics(snap);
 
-      if (snap && snap.running && (view.activeApiKeyCount || 0) > 0) {
+      if (!skipAutoQuota && snap && snap.running && (view.activeApiKeyCount || 0) > 0) {
         const s = cachedQuotaSnap && cachedQuotaSnap.summary;
         if (!s || (s.knownKeys || 0) === 0) {
           void fetchQuota(false, true);
@@ -1938,12 +1952,23 @@
       if (result.port) activeLivePort = Number(result.port) || activeLivePort;
       const lines = ['✓ 已保存到 ' + result.file];
       if (result.changed && result.changed.length) lines.push('更新字段：' + result.changed.join(', '));
-      if (result.port) lines.push('守护网关已就绪：http://127.0.0.1:' + result.port + '/v1');
+      if (result.port) {
+        lines.push(result.hotReloaded
+          ? ('配置已热生效（保持当前网关与隧道连接）：http://127.0.0.1:' + result.port + '/v1')
+          : ('守护网关已就绪：http://127.0.0.1:' + result.port + '/v1'));
+      }
       if (result.restartError) lines.push('网关重启异常：' + result.restartError);
       show(lines.join('\n'), result.restartError ? 'err' : 'ok');
-      await Promise.allSettled([load(true), refreshEngine()]);
-      if (!result.restartError && apiPoolState.some((x) => x.enabled !== false)) {
-        void fetchQuota(true, true);
+      await Promise.allSettled([load(true, { skipAutoQuota: true }), refreshEngine()]);
+      const enabledItems = apiPoolState.filter((x) => x && x.enabled !== false && x.hasKey);
+      if (!result.restartError && enabledItems.length > 0) {
+        const needsQuotaSync = !result.hotReloaded || enabledItems.some((item) => {
+          const info = findQuotaKeyInfo(item.id);
+          return !info || !info.quota || Boolean(info.error);
+        });
+        if (needsQuotaSync) {
+          void fetchQuota(true, true);
+        }
       }
     } catch (error) {
       show('保存失败：' + (error && error.message ? error.message : error), 'err');
@@ -2174,8 +2199,8 @@
       renderApiPool();
       show(
         $('autoPriorityByReset').checked
-          ? '已预览「按重置时间自动编排」并冻结手动顺序，点击「保存凭据并重启网关」后生效。'
-          : '已预览恢复手动优先级顺序，点击「保存凭据并重启网关」后生效。',
+          ? '已预览「按重置时间自动编排」并冻结手动顺序，点击下方保存按钮即可热生效（不中断当前隧道）。'
+          : '已预览恢复手动优先级顺序，点击下方保存按钮即可热生效（不中断当前隧道）。',
         'ok'
       );
     });

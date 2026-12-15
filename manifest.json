@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.zhixiaohang-guard",
   "name": "南航智小航守护网关",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "南航智小航（https://token.nuaa.edu.cn/v1）专属本地守护网关，全面适配 PI-Desktop 0.24.0+：内置 /v1/me 实时算力额度查询（60 秒缓存 + 并发去重，1 单位 = 100 算力值）与多后端 API Key 主动智能调度（默认周期额度优先，支持冻结手动顺序并按周期重置剩余时间自动编排优先级、严格优先级及可开关的同层 RPM 拥塞分流）、每 Key 独立 28 RPM 滑动窗口、本地 /quota 接口与账号池额度可视化外框及浮卡额度摘要；支持单 VPN 账密直连优先/不可用自动切专属 VPN、零硬编码 OpenAI Responses ↔ Chat 透明协议兼容桥接、出站防拦截脱敏与上游熔断共享冷却闸门。",
   "main": "main.js",
   "permissions": [

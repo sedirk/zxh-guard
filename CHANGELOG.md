@@ -1,5 +1,13 @@
 # 变更记录
 
+## 1.9.1
+
+- **修复开启自动优先级等配置保存后全部账号报错 `connect ECONNREFUSED 127.0.0.1:11081` 与额度回退原序兜底（`main.js` + `lib/tunnel.js` + `lib/transport.js` + `lib/gateway.js` + `lib/quota.js` + `renderer/config.html`）**：
+  - **非隧道/非端口变更热生效（`main.js`）**：新增 `classifyConfigChanges()` 精细判定；在配置面板开启/关闭 `quota.autoPriorityByReset`（自动优先级模式）、调整多号策略/RPM 拥塞分流或增改 API Key 时，直接热重载配置生效，不再无故杀掉健康运行中的 `zju-connect` 隧道或清空已缓存的算力额度。
+  - **修复 `TunnelManager.stop()` 异步杀进程竞态（`lib/tunnel.js` + `lib/transport.js`）**：Windows 下 `stop()` 通过 `taskkill /T /F` 结束隧道时等待进程退出并通过新增的 `waitForPortClosed()` 等待本地 `11081` 端口真正释放，且 `ensureReady()` 自动等待在途 `stop()` 完成，彻底杜绝新实例在 50–300ms 窗口内误把垂死旧进程当成外部隧道缓存 30 秒进而全部撞上 `ECONNREFUSED 127.0.0.1:11081` 的问题。
+  - **路由探测 singleflight 与额度查询隧道自愈（`lib/gateway.js` + `lib/quota.js`）**：`resolveRoute()` 为冷启动探测与隧道恢复引入 singleflight 去重（多 Key 并发刷额度共享一次探测/重连）；`/v1/me` 经隧道遇到 `ECONNREFUSED` / `ECONNRESET` 等异常时自动触发 `recoverTunnelRoute`（清除失效连接池与外部探活节流缓存、核验端口并按需重启隧道后重试），消除连环失败。
+  - **配置面板同步与展示修正（`renderer/config.html`）**：消除保存后 `load()` 与 `fetchQuota()` 的并发重复触发竞态（热生效且缓存齐全时直接复用已有额度立即呈现真实自动排序）；全员查询失败时顶部汇总栏明确展示「查询失败」而非误报「尚未同步 / 未查询」；优化自动优先级模式下每行额度副行的左对齐排版。
+
 ## 1.9.0
 
 - **自动优先级模式：冻结手动顺序并按周期重置剩余时间自动编排（`lib/config.js` + `lib/config-admin.js` + `lib/quota.js` + `lib/gateway.js` + `main.js` + `renderer/config.html`）**：
