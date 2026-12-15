@@ -1,5 +1,22 @@
 # 变更记录
 
+## 1.8.0
+
+- **实时算力额度查询与主动智能选 Key 调度（`lib/quota.js` + `lib/config.js` + `lib/config-admin.js` + `lib/gateway.js`）**：
+  - 对接智小航 `GET https://token.nuaa.edu.cn/v1/me`（换算倍率 `1 CNY = 100 算力值`，兼容 PostgreSQL 格式 `budget_reset_at` 解析与本地重置倒计时），内置 60 秒 TTL 缓存、singleflight 并发去重与越过重置时间自动复活。
+  - 支持两种多号调度策略，默认 **`daily_first`（周期额度优先）**：优先依次消耗各账号每日周期额度（`dailyRemaining > 0`），全部周期额度耗尽后再按优先级动用临时额度（`wallet_balance`）；也可切换为 **`priority`（严格优先级）**。
+  - 主动预判与被动兜底联动：主动跳过缓存已知耗尽的 Key；保留 `isQuotaExhausted()` 实时兜底切 Key，并即时联动写入被动耗尽冷却（超过 `budget_reset_at`、手动刷新或余额回升时自动解除）；关闭 `quota.enabled` 时退回 v1.7.0 纯无状态模式。
+  - 新增本地 `GET /quota`（支持 `?refresh=1`）脱敏额度接口，`/health` 同步暴露多 Key 聚合 `rateLimit`、`quota` 与 `rpmOverflows` 计数。
+- **每 Key 独立 RPM 滑动窗口、429 非额度限流同层反馈闭环与拥塞分流（`lib/rate-limit.js` + `lib/gateway.js` + `lib/quota.js`）**：
+  - 升级限流器为按 `keyId` 独立维护 28 RPM 滑动窗口（`Map<keyId, pacer>`），多账号并行总吞吐线性叠加、互不阻塞。
+  - 新增 `quota.overflowOnRpm` 开关（**默认关闭 `false`**）：开启后仅在同额度层级（周期→周期 / 临时→临时）首选号满载时自动分流至同层空闲号，绝不为了分流而提前动用临时额度。
+  - 新增 **429 异常反馈闭环**：当上游返回非额度型 `HTTP 429`（容量/限流）时，立即对当前 Key 标记本地冷却（`markCooldown`），后续请求在冷却期内优先避开该 Key；开启 `overflowOnRpm` 时，立即在同一额度层级内切至未冷却的空闲 Key 重试（仍严守不跨层级动用临时额度），同层无空闲 Key 时回落至原倒计时重试。
+- **`/v1/models` 峰谷与高倍率渠道加成实时解析、面板提示与快捷模型更新（`lib/quota.js` + `main.js` + `renderer/config.html`）**：
+  - 零额外请求直接解析上游 `/v1/models` 中的 `model_info.discounts.default` 与 `model_info.pricing_profile.schedule`（按 `Asia/Shanghai` 实时判定高峰/谷时/渠道加成及下次倍率切换时间）。
+  - 更新快捷复制模型与引导示例为当前主力 5 个模型（`minimax-m4`、`deepseek/deepseek-v4.1-flash`、`glm-5.4`、`step-5` + 支持分时峰谷半价的 `deepseek-v4.1-flash`），实时模型抽屉与快捷按钮联动展示倍率徽标、悬停单价与峰谷/高倍率汇总提醒。
+- **API 账号池统一外框、算力可视化与原生浮卡优化（`renderer/config.html` + `main.js`）**：
+  - 将账号池标题/手动刷新按钮、全池总余量条、每 Key 列表与底部「添加新账号 / API Key」表单整体封装在 `.api-pool-shell` 统一外框内，消除视觉割裂；每行展示状态 pill、周期进度条（>25% 绿 / ≤25% 黄 / ≤10% 红）、周期与临时算力余额、重置倒计时与单 Key 独立 RPM 占用；下方提供调度策略下拉与 RPM 拥塞分流开关。
+  - 新增 `quota:status` / `quota:refresh` IPC 通道与窗口聚焦节流同步（不做高频轮询）；PI-Desktop `0.24.0+` 原生会话上下文浮卡新增实时算力额度摘要行、多号（启用 Key ≥ 2）逐 Key 分额度/独立 RPM 明细行，并在校内直连按需待机（`tunnel.state === 'stopped'`）时自动隐藏隧道行以减少冗余信息；诊断区新增「RPM 分流」计数与 `[RPM分流]` 请求标签。
 ## 1.7.0
 
 - **多后端 API Key 优先级无状态轮询（`lib/config.js` + `lib/config-admin.js` + `lib/retry.js` + `lib/gateway.js` + `renderer/config.html`）**：

@@ -21,6 +21,7 @@ const { createGateway } = require('./lib/gateway');
 const transport = require('./lib/transport');
 const sanitize = require('./lib/sanitize');
 const configAdmin = require('./lib/config-admin');
+const { parseModelPricing, summarizeModelsPricing } = require('./lib/quota');
 const {
   seedPersistedEngine,
   createEngineManager,
@@ -384,7 +385,7 @@ function providerConfigText(port) {
     `Base URL: http://127.0.0.1:${chosen}/v1`,
     'API 风格: OpenAI Responses / Chat Completions（仅支持 Chat 的新模型自动桥接）',
     '认证: 无 API Key（留空/免密钥）',
-    '模型示例: deepseek-v4-pro-0813, deepseek-v4.1-flash, glm-5.3, glm-5.4, kimi-k3, minimax-m4',
+    '模型示例: minimax-m4, deepseek/deepseek-v4.1-flash, glm-5.4, step-5, deepseek-v4.1-flash（分时峰谷）',
     '设置 → 模型 → 添加服务 → 自定义端点；粘贴 Base URL，认证留空，点击获取列表并保存。',
     '模型高级里可改上下文窗口、最大输出、推理档位和“发送 reasoning_effort”。',
     '插件不再提供只读模型；若仍看到旧的“南航智小航”，请停用它。',
@@ -592,6 +593,8 @@ async function onPanelInvoke(channel, payload) {
       port: snap.port,
       rpm: snap.rateLimit.rpm,
       waiting: snap.rateLimit.waiting,
+      rateLimit: snap.rateLimit,
+      quota: snap.quota,
       lastRoute: snap.lastRoute,
       lastError: snap.lastError,
       lastProbe: snap.lastProbe,
@@ -614,6 +617,36 @@ async function onPanelInvoke(channel, payload) {
       },
       browseVpn: browseTunnel ? browseTunnel.status() : { state: 'stopped', pid: null },
     };
+  }
+  if (channel === 'quota:status') {
+    if (!gateway) {
+      return { ok: false, running: false, error: '守护网关未启动', summary: null, keys: [] };
+    }
+    try {
+      const force = Boolean(payload && payload.force);
+      const wantRefresh = Boolean(payload && payload.refresh);
+      const includeDisabled = payload && payload.includeDisabled !== undefined ? Boolean(payload.includeDisabled) : true;
+      const cur = gateway.quotaSnapshot();
+      const needFetch = force || wantRefresh || (cur && cur.enabled && cur.summary && cur.summary.knownKeys === 0 && cur.summary.activeKeys > 0);
+      const data = needFetch
+        ? await gateway.refreshQuota({ force, includeDisabled })
+        : cur;
+      return { ok: true, running: true, ...data };
+    } catch (error) {
+      return { ok: false, running: true, error: String((error && error.message) || error).slice(0, 180) };
+    }
+  }
+  if (channel === 'quota:refresh') {
+    if (!gateway) {
+      return { ok: false, running: false, error: '守护网关未启动', summary: null, keys: [] };
+    }
+    try {
+      const includeDisabled = payload && payload.includeDisabled !== undefined ? Boolean(payload.includeDisabled) : true;
+      const data = await gateway.refreshQuota({ force: true, includeDisabled });
+      return { ok: true, running: true, ...data };
+    } catch (error) {
+      return { ok: false, running: true, error: String((error && error.message) || error).slice(0, 180) };
+    }
   }
   if (channel === 'engine:status') {
     return {
@@ -731,6 +764,7 @@ async function onPanelInvoke(channel, payload) {
         const errMsg = (res.json && res.json.error && res.json.error.message) || res.text.slice(0, 240) || `HTTP ${res.status}`;
         return { ok: false, status: res.status, error: errMsg };
       }
+      const nowMs = Date.now();
       const models = res.json.data
         .filter((item) => item && typeof item.id === 'string')
         .map((item) => {
@@ -740,9 +774,11 @@ async function onPanelInvoke(channel, payload) {
             displayName: info.display_name || item.id,
             vendor: info.vendor || item.owned_by || '',
             contextWindow: Number(info.context_window) || 0,
+            pricing: parseModelPricing(item, nowMs),
           };
         });
-      return { ok: true, status: 200, count: models.length, models };
+      const pricingSummary = summarizeModelsPricing(res.json.data, nowMs);
+      return { ok: true, status: 200, count: models.length, models, pricingSummary };
     } catch (error) {
       return { ok: false, error: String((error && error.message) || error).slice(0, 240) };
     }
@@ -806,21 +842,130 @@ function onContextCardItems(input) {
     const routeLabel = snap.lastRoute
       ? (snap.lastRoute.startsWith('tunnel') ? (zh ? '专属 VPN' : 'VPN tunnel') : (zh ? '校园直连' : 'Direct'))
       : (snap.directFirst === false ? (zh ? '专属 VPN' : 'VPN tunnel') : (zh ? '直连优先' : 'Direct-first'));
+    const rpmCap = (pool.active || 0) > 1 && rl.totalCapacityRpm ? rl.totalCapacityRpm : (rl.rpm || 28);
+    const poolTagsZh = [];
+    if (pool.failovers) poolTagsZh.push(`切 ${pool.failovers}`);
+    if (pool.rpmOverflows) poolTagsZh.push(`分流 ${pool.rpmOverflows}`);
+    const poolTagsEn = [];
+    if (pool.failovers) poolTagsEn.push(`${pool.failovers} switched`);
+    if (pool.rpmOverflows) poolTagsEn.push(`${pool.rpmOverflows} overflow`);
     const poolTextZh = (pool.active || 0) > 1
-      ? ` · ${pool.active} 个 API 轮询${pool.failovers ? `（切 ${pool.failovers}）` : ''}`
+      ? ` · ${pool.active} 个 API${poolTagsZh.length ? `（${poolTagsZh.join(' / ')}）` : ''}`
       : '';
     const poolTextEn = (pool.active || 0) > 1
-      ? ` · ${pool.active} API keys${pool.failovers ? ` (${pool.failovers} switched)` : ''}`
+      ? ` · ${pool.active} API keys${poolTagsEn.length ? ` (${poolTagsEn.join(' / ')})` : ''}`
       : '';
     rows.push({
       id: 'gateway',
       title: zh ? `网关运行中 :${snap.port}` : `Gateway active :${snap.port}`,
       detail: zh
-        ? `${routeLabel}${poolTextZh} · 限流 ${rl.admitted || 0}/${rl.rpm || 28} RPM${rl.waiting ? `（排队 ${rl.waiting}）` : ''} · 累计 ${snap.counters?.requests || 0} 请求`
-        : `${routeLabel}${poolTextEn} · ${rl.admitted || 0}/${rl.rpm || 28} RPM${rl.waiting ? ` (${rl.waiting} queued)` : ''} · ${snap.counters?.requests || 0} req(s)`,
+        ? `${routeLabel}${poolTextZh} · 限流 ${rl.admitted || 0}/${rpmCap} RPM${rl.waiting ? `（排队 ${rl.waiting}）` : ''} · 累计 ${snap.counters?.requests || 0} 请求`
+        : `${routeLabel}${poolTextEn} · ${rl.admitted || 0}/${rpmCap} RPM${rl.waiting ? ` (${rl.waiting} queued)` : ''} · ${snap.counters?.requests || 0} req(s)`,
       status: rl.waiting > 0 ? 'running' : 'completed',
       onSelect: 'open_config',
     });
+
+    const q = snap.quota;
+    const qs = q && q.summary ? q.summary : null;
+    if (q && q.enabled && qs && (qs.knownKeys > 0 || qs.exhaustedKeys > 0)) {
+      const fmtPts = (n) => {
+        const v = Number(n) || 0;
+        return Math.abs(v - Math.round(v)) < 0.05 ? String(Math.round(v)) : v.toFixed(1);
+      };
+      const allExhausted = qs.activeKeys > 0 && ((qs.knownKeys > 0 && qs.totalRemainingPoints <= 0) || qs.exhaustedKeys >= qs.activeKeys);
+      const lowCritical = !allExhausted && qs.dailyRemainingPct <= 10 && (qs.walletBalancePoints || 0) <= 0;
+      const lowWarn = !allExhausted && !lowCritical && qs.dailyRemainingPct <= 25;
+      const qStatus = (allExhausted || lowCritical) ? 'failed' : (lowWarn ? 'running' : 'completed');
+      const resetPartZh = qs.earliestResetCountdown ? ` · 重置 ${qs.earliestResetCountdown}` : '';
+      const resetPartEn = qs.earliestResetCountdown ? ` · reset ${qs.earliestResetCountdown}` : '';
+      const stratZh = q.strategy === 'priority' ? '按优先级' : '周期优先';
+      const stratEn = q.strategy === 'priority' ? 'priority' : 'daily-first';
+      rows.push({
+        id: 'quota',
+        title: allExhausted
+          ? (zh ? '算力额度已耗尽' : 'Compute quota exhausted')
+          : (zh
+            ? `算力余额 ${fmtPts(qs.totalRemainingPoints)}（周期 ${qs.dailyRemainingPct}%）`
+            : `Compute ${fmtPts(qs.totalRemainingPoints)} (${qs.dailyRemainingPct}% daily)`),
+        detail: zh
+          ? `周期 ${fmtPts(qs.dailyRemainingPoints)}/${fmtPts(qs.dailyMaxPoints)} · 临时 ${fmtPts(qs.walletBalancePoints)}${resetPartZh} · ${stratZh}`
+          : `Daily ${fmtPts(qs.dailyRemainingPoints)}/${fmtPts(qs.dailyMaxPoints)} · Wallet ${fmtPts(qs.walletBalancePoints)}${resetPartEn} · ${stratEn}`,
+        status: qStatus,
+        onSelect: 'open_config',
+      });
+      const enabledKeys = Array.isArray(q.keys) ? q.keys.filter((k) => k && k.enabled) : [];
+      if (enabledKeys.length >= 2) {
+        for (const k of enabledKeys) {
+          const suffix = k.maskedKey ? String(k.maskedKey).slice(-4) : '';
+          const keyName = k.label
+            ? `${k.label}${suffix ? ` (…${suffix})` : ''}`
+            : (suffix ? `#${k.priority} …${suffix}` : `#${k.priority}`);
+          const activeMark = k.active ? (zh ? ' · 当前' : ' · active') : '';
+          const kq = k.quota;
+          const krl = k.rateLimit;
+          const rpmText = krl
+            ? `${krl.admitted || 0}/${krl.rpm || 28} RPM${krl.cooldownRemainingMs > 0 ? (zh ? `（冷却 ${Math.ceil(krl.cooldownRemainingMs / 1000)}s）` : ` (cooldown ${Math.ceil(krl.cooldownRemainingMs / 1000)}s)`) : (krl.waiting > 0 ? (zh ? `（排队 ${krl.waiting}）` : ` (${krl.waiting} queued)`) : '')}`
+            : '';
+
+          let kStatus = 'completed';
+          let kTitle = '';
+          let kDetail = '';
+
+          if (k.state === 'exhausted') {
+            kStatus = 'failed';
+            kTitle = zh ? `Key ${keyName}${activeMark} · 额度耗尽` : `Key ${keyName}${activeMark} · exhausted`;
+            if (kq) {
+              const cd = kq.countdown ? (zh ? ` · 重置 ${kq.countdown}` : ` · reset ${kq.countdown}`) : '';
+              kDetail = zh
+                ? `周期 0/${fmtPts(kq.dailyMaxPoints)} · 临时 ${fmtPts(kq.walletBalancePoints)}${cd}${rpmText ? ` · ${rpmText}` : ''}`
+                : `Daily 0/${fmtPts(kq.dailyMaxPoints)} · Wallet ${fmtPts(kq.walletBalancePoints)}${cd}${rpmText ? ` · ${rpmText}` : ''}`;
+            } else {
+              kDetail = zh
+                ? `已触顶（等待刷新或重置）${rpmText ? ` · ${rpmText}` : ''}`
+                : `Exhausted (awaiting refresh/reset)${rpmText ? ` · ${rpmText}` : ''}`;
+            }
+          } else if (kq) {
+            const pct = Number(kq.dailyRemainingPct) || 0;
+            const hasWallet = (Number(kq.walletBalancePoints) || 0) > 0;
+            if (k.state === 'wallet_only') {
+              kStatus = 'running';
+              kTitle = zh
+                ? `Key ${keyName}${activeMark} · 仅临时 ${fmtPts(kq.walletBalancePoints)}`
+                : `Key ${keyName}${activeMark} · wallet ${fmtPts(kq.walletBalancePoints)}`;
+            } else {
+              if (pct <= 10 && !hasWallet) kStatus = 'failed';
+              else if (pct <= 25 || (krl && (krl.cooldownRemainingMs > 0 || krl.waiting > 0))) kStatus = 'running';
+              else kStatus = 'completed';
+              kTitle = zh
+                ? `Key ${keyName}${activeMark} · 周期 ${pct}%`
+                : `Key ${keyName}${activeMark} · ${pct}% daily`;
+            }
+            const cd = kq.countdown ? (zh ? ` · 重置 ${kq.countdown}` : ` · reset ${kq.countdown}`) : '';
+            kDetail = zh
+              ? `周期 ${fmtPts(kq.dailyRemainingPoints)}/${fmtPts(kq.dailyMaxPoints)} · 临时 ${fmtPts(kq.walletBalancePoints)}${cd}${rpmText ? ` · ${rpmText}` : ''}`
+              : `Daily ${fmtPts(kq.dailyRemainingPoints)}/${fmtPts(kq.dailyMaxPoints)} · Wallet ${fmtPts(kq.walletBalancePoints)}${cd}${rpmText ? ` · ${rpmText}` : ''}`;
+          } else {
+            kStatus = k.error ? 'failed' : 'idle';
+            kTitle = zh
+              ? `Key ${keyName}${activeMark} · ${k.error ? '额度查询失败' : '额度待刷新'}`
+              : `Key ${keyName}${activeMark} · ${k.error ? 'quota error' : 'pending'}`;
+            kDetail = k.error
+              ? `${String(k.error).slice(0, 120)}${rpmText ? ` · ${rpmText}` : ''}`
+              : (rpmText || (zh ? '点击面板刷新额度' : 'Open panel to refresh quota'));
+          }
+
+          rows.push({
+            id: `quota-key-${k.id || k.priority}`,
+            title: kTitle,
+            detail: kDetail,
+            status: kStatus,
+            onSelect: 'open_config',
+          });
+        }
+      }
+    } else if (q && q.enabled && qs && qs.activeKeys > 0 && qs.knownKeys === 0 && gateway && gateway.quota) {
+      gateway.quota.triggerBackgroundRefresh();
+    }
   }
   if (snap) {
     const cb = snap.circuitBreaker || {};
@@ -868,16 +1013,16 @@ function onContextCardItems(input) {
     }
 
     const t = snap.tunnel;
-    if (t) {
-      const stateMapZh = { ready: '隧道就绪', starting: '隧道启动中', stopped: '按需待机', error: '隧道异常' };
-      const stateMapEn = { ready: 'Tunnel ready', starting: 'Tunnel starting', stopped: 'Tunnel standby', error: 'Tunnel error' };
-      const statusVal = t.state === 'ready' ? 'completed' : t.state === 'starting' ? 'running' : t.state === 'error' ? 'failed' : 'idle';
+    if (t && (t.state === 'ready' || t.state === 'starting' || t.state === 'error')) {
+      const stateMapZh = { ready: '隧道就绪', starting: '隧道启动中', error: '隧道异常' };
+      const stateMapEn = { ready: 'Tunnel ready', starting: 'Tunnel starting', error: 'Tunnel error' };
+      const statusVal = t.state === 'ready' ? 'completed' : t.state === 'starting' ? 'running' : 'failed';
       rows.push({
         id: 'tunnel',
         title: zh ? (stateMapZh[t.state] || `隧道: ${t.state}`) : (stateMapEn[t.state] || `Tunnel: ${t.state}`),
         detail: t.hint || t.lastError || (t.external
           ? (zh ? '复用外部 zju-connect 实例' : 'Reusing external zju-connect')
-          : (zh ? '校外自动按需拉起，校内直连零占用' : 'On-demand off-campus; direct on-campus')),
+          : (zh ? '校外专属 VPN 隧道已激活' : 'Off-campus VPN tunnel active')),
         status: statusVal,
         onSelect: 'open_config',
       });

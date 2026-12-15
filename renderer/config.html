@@ -159,7 +159,29 @@
     line-height: 1.75;
   }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
-  .copy-model-btn { padding: 3px 9px; font-size: 11px; border-radius: 6px; }
+  .copy-model-btn {
+    padding: 4px 9px;
+    font-size: 11px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .model-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 5px;
+    height: 16px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .model-tag.ok { background: rgba(34, 197, 94, 0.16); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.32); }
+  .model-tag.warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.36); }
+  .model-tag.bad { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.36); }
+  .model-tag.info { background: rgba(59, 130, 246, 0.16); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.32); }
   .models-drawer {
     margin-top: 8px;
     padding: 9px 10px;
@@ -169,6 +191,18 @@
     display: none;
   }
   .models-drawer.open { display: block; }
+  .models-pricing-notice {
+    display: none;
+    margin-bottom: 8px;
+    padding: 7px 9px;
+    border-radius: 6px;
+    font-size: 11px;
+    line-height: 1.55;
+    background: rgba(245, 158, 11, 0.10);
+    border: 1px solid rgba(245, 158, 11, 0.28);
+    color: #fde68a;
+  }
+  .models-pricing-notice.open { display: block; }
 
   .metrics {
     display: grid;
@@ -204,29 +238,125 @@
   }
   .req-row:last-child { border-bottom: none; }
 
+  .api-pool-shell {
+    border: 1px solid rgba(96, 165, 250, 0.28);
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.36);
+    overflow: hidden;
+  }
   .api-pool-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
+    padding: 9px 11px;
+    background: rgba(255, 255, 255, 0.025);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   }
-  .api-pool {
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 7px;
-    background: rgba(0, 0, 0, 0.22);
+  .api-pool-head-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .api-pool-head button {
+    padding: 3px 9px;
+    font-size: 11px;
+    border-radius: 5px;
+  }
+  .quota-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 11px;
+    background: rgba(0, 0, 0, 0.24);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 11.5px;
+    color: #cfcfd6;
+  }
+  .quota-summary-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .quota-summary-total {
+    font-weight: 600;
+    color: #f3f4f6;
+  }
+  .quota-summary-meta {
+    font-size: 11px;
+    color: #8c8c96;
+  }
+  .qbar {
+    width: 84px;
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
     overflow: hidden;
+    flex: 0 0 auto;
+  }
+  .qbar.mini { width: 64px; height: 5px; }
+  .qbar > i {
+    display: block;
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: #22c55e;
+    transition: width 0.22s ease, background-color 0.22s ease;
+  }
+  .qbar > i.ok { background: #22c55e; }
+  .qbar > i.warn { background: #f59e0b; }
+  .qbar > i.low { background: #ef4444; }
+  .qpill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .qpill.ok { background: rgba(34, 197, 94, 0.14); color: #86efac; border-color: rgba(34, 197, 94, 0.3); }
+  .qpill.active { background: rgba(59, 130, 246, 0.18); color: #93c5fd; border-color: rgba(59, 130, 246, 0.36); }
+  .qpill.warn { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border-color: rgba(245, 158, 11, 0.32); }
+  .qpill.low { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border-color: rgba(239, 68, 68, 0.34); }
+  .qpill.muted { background: rgba(148, 163, 184, 0.14); color: #94a3b8; border-color: rgba(148, 163, 184, 0.24); }
+  .api-pool {
+    background: rgba(0, 0, 0, 0.16);
   }
   .api-row {
     display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: 6px;
-    padding: 7px 8px;
+    padding: 8px 10px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-    flex-wrap: wrap;
   }
   .api-row:last-child { border-bottom: none; }
   .api-row.disabled { opacity: 0.56; }
+  .api-row-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .api-quota-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-left: 34px;
+    font-size: 11px;
+    color: #a1a1aa;
+    line-height: 1.4;
+  }
+  .api-quota-line .qsep { color: #52525b; }
+  .api-quota-line .qval { color: #d4d4d8; font-variant-numeric: tabular-nums; }
+  .api-quota-line .qerr { color: #fca5a5; }
   .api-rank {
     min-width: 28px;
     text-align: center;
@@ -271,10 +401,20 @@
     border-color: rgba(239, 68, 68, 0.65);
     color: #fca5a5;
   }
+  .api-add-footer {
+    padding: 9px 10px 10px;
+    background: rgba(255, 255, 255, 0.025);
+    border-top: 1px dashed rgba(255, 255, 255, 0.1);
+  }
+  .api-add-title {
+    font-size: 11px;
+    color: #94a3b8;
+    margin-bottom: 6px;
+    font-weight: 500;
+  }
   .api-add-bar {
     display: flex;
     gap: 6px;
-    margin-top: 6px;
     flex-wrap: wrap;
   }
   .api-add-bar input {
@@ -282,9 +422,83 @@
     font-size: 12px;
   }
   .api-empty {
-    padding: 10px 12px;
+    padding: 12px;
     font-size: 11.5px;
     color: #8c8c96;
+  }
+  .api-policy-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-top: 8px;
+  }
+  @media (max-width: 600px) {
+    .api-policy-grid { grid-template-columns: 1fr; }
+    .api-quota-line { padding-left: 0; }
+  }
+  .switch-card {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 7px;
+    background: rgba(0, 0, 0, 0.2);
+    cursor: pointer;
+    user-select: none;
+  }
+  .switch-card-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .switch-card-title {
+    font-size: 12px;
+    font-weight: 500;
+    color: #e6e6e8;
+  }
+  .switch-toggle {
+    position: relative;
+    display: inline-block;
+    width: 36px;
+    height: 20px;
+    flex: 0 0 auto;
+    margin-top: 1px;
+  }
+  .switch-toggle input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+    position: absolute;
+  }
+  .switch-slider {
+    position: absolute;
+    inset: 0;
+    background: #35353d;
+    border: 1px solid #4a4a55;
+    border-radius: 999px;
+    transition: background-color 0.18s ease, border-color 0.18s ease;
+  }
+  .switch-slider::before {
+    content: "";
+    position: absolute;
+    width: 14px;
+    height: 14px;
+    left: 2px;
+    top: 2px;
+    border-radius: 50%;
+    background: #d4d4d8;
+    transition: transform 0.18s ease, background-color 0.18s ease;
+  }
+  .switch-toggle input:checked + .switch-slider {
+    background: #2563eb;
+    border-color: #3b82f6;
+  }
+  .switch-toggle input:checked + .switch-slider::before {
+    transform: translateX(16px);
+    background: #ffffff;
   }
 
   .status { margin-top: 14px; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
@@ -365,17 +579,55 @@
         <span class="hint" id="passwordHint"></span>
       </div>
       <div class="field wide">
-        <div class="api-pool-head">
-          <label style="margin:0;">后端 API Key 优先级列表（必填，至少 1 个）</label>
-          <span class="hint" id="apiKeyHint"></span>
+        <div class="api-pool-shell">
+          <div class="api-pool-head">
+            <label style="margin:0;">后端 API Key 账号池与算力额度（必填，至少 1 个）</label>
+            <div class="api-pool-head-right">
+              <span class="hint" id="apiKeyHint"></span>
+              <button id="refreshQuotaBtn" type="button" class="ghost">刷新额度</button>
+            </div>
+          </div>
+          <div id="quotaSummaryStrip" class="quota-summary">
+            <div class="quota-summary-left">
+              <span class="quota-summary-total" id="quotaSummaryText">算力额度：等待同步…</span>
+              <div class="qbar" id="quotaSummaryBar" style="display:none;"><i id="quotaSummaryBarFill"></i></div>
+              <span class="quota-summary-meta" id="quotaSummarySub"></span>
+            </div>
+            <span class="quota-summary-meta" id="quotaUpdatedAt">未查询</span>
+          </div>
+          <div id="apiPoolList" class="api-pool"></div>
+          <div class="api-add-footer" id="apiAddFooter">
+            <div class="api-add-title">添加新账号 / API Key（支持添加多个账号联合调度）</div>
+            <div class="api-add-bar">
+              <input id="newApiLabel" class="api-label-input" type="text" maxlength="60" placeholder="备注（如 同学A）">
+              <input id="newApiKey" class="api-key-input" type="password" placeholder="粘贴新的智小航 API Key">
+              <button id="addApiKeyBtn" type="button" class="ghost">+ 添加</button>
+            </div>
+          </div>
         </div>
-        <div id="apiPoolList" class="api-pool"></div>
-        <div class="api-add-bar">
-          <input id="newApiLabel" class="api-label-input" type="text" maxlength="60" placeholder="备注（如 同学A）">
-          <input id="newApiKey" class="api-key-input" type="password" placeholder="粘贴新的智小航 API Key">
-          <button id="addApiKeyBtn" type="button" class="ghost">+ 添加</button>
+        <div class="api-policy-grid">
+          <div class="field">
+            <label for="quotaStrategy">多号算力调度策略</label>
+            <select id="quotaStrategy">
+              <option value="daily_first">周期额度优先（先耗尽各号每日周期额度，再动用临时额度）</option>
+              <option value="priority">严格优先级（按列表顺序依次消耗）</option>
+            </select>
+            <span class="hint">实时读取 /v1/me 算力余额（60 秒缓存，1 单位 = 100 算力值），额度耗尽自动无感切号。</span>
+          </div>
+          <div class="field">
+            <label style="margin-bottom:4px;">多号并发 RPM 拥塞分流</label>
+            <label class="switch-card" for="rpmOverflowEnabled">
+              <span class="switch-card-text">
+                <span class="switch-card-title">首选号满载时自动分流至同层空闲号</span>
+                <span class="hint">默认关闭。每个 Key 独立 28 RPM；开启后仅在同额度层级（周期→周期 / 临时→临时）满载时分流，不提前消耗临时额度。</span>
+              </span>
+              <span class="switch-toggle">
+                <input id="rpmOverflowEnabled" type="checkbox">
+                <span class="switch-slider"></span>
+              </span>
+            </label>
+          </div>
         </div>
-        <span class="hint">按优先级从上到下请求，仅返回额度用尽时自动切下一个；其他错误照常返回，不记忆额度状态。</span>
       </div>
       <div class="field wide">
         <div class="btn-group">
@@ -405,24 +657,25 @@
             API 密钥：<span style="color: #94a3b8;">留空即可（或填任意字符如 sk-local，真实 Key 由本地网关代注入）</span>
           </div>
           <div class="callout info" style="margin-top: 6px;">
-            💡 <b>上下文与守护说明</b>：智小航主力模型（DeepSeek V4、GLM-5.3、Kimi K3、MiniMax M3 等）支持 <b>128K–1M</b> 上下文，可在「设置 → 模型 → 高级」按需调大上下文窗口与推理档位。<br>
-            网关内置 <b>28 RPM</b> 滑动窗口排队、429 冷却重试、空流重试与隧道断流自愈，无需担心并发请求触发上游限流。
+            💡 <b>上下文与守护说明</b>：智小航主力模型（MiniMax M4、DeepSeek V4.1、GLM-5.4、Step-5 等）支持 <b>128K–1M</b> 上下文，可在「设置 → 模型 → 高级」按需调大上下文窗口与推理档位。<br>
+            网关内置每 Key 独立 <b>28 RPM</b> 滑动窗口排队、429 冷却重试与同层分流、空流重试与隧道断流自愈，无需担心并发请求触发上游限流。
           </div>
         </div>
         <div>
           <span style="color: #60a5fa; font-weight: 600;">步骤 ③</span>：同步列表后即可直接选用，或点击下方按钮一键复制常用模型 ID：
           <div class="chips" id="presetModelChips">
-            <button type="button" class="ghost copy-model-btn" data-model="deepseek-v4-pro-0813">📋 deepseek-v4-pro-0813</button>
-            <button type="button" class="ghost copy-model-btn" data-model="deepseek-v4.1-flash">📋 deepseek-v4.1-flash</button>
-            <button type="button" class="ghost copy-model-btn" data-model="glm-5.3">📋 glm-5.3</button>
-            <button type="button" class="ghost copy-model-btn" data-model="kimi-k3">📋 kimi-k3</button>
-            <button type="button" class="ghost copy-model-btn" data-model="kimi-k2.7-code">📋 kimi-k2.7-code</button>
-            <button type="button" class="ghost copy-model-btn" data-model="minimax-m3">📋 minimax-m3</button>
+            <button type="button" class="ghost copy-model-btn" data-model="minimax-m4" title="全天固定 1× 计价">📋 minimax-m4 <span class="model-tag ok" data-price-tag>1×</span></button>
+            <button type="button" class="ghost copy-model-btn" data-model="deepseek/deepseek-v4.1-flash" title="全天固定 1× 计价（标准渠道 2/8）">📋 deepseek/deepseek-v4.1-flash <span class="model-tag ok" data-price-tag>1×</span></button>
+            <button type="button" class="ghost copy-model-btn" data-model="glm-5.4" title="全天固定 1× 计价">📋 glm-5.4 <span class="model-tag ok" data-price-tag>1×</span></button>
+            <button type="button" class="ghost copy-model-btn" data-model="step-5" title="全天固定 1× 计价">📋 step-5 <span class="model-tag ok" data-price-tag>1×</span></button>
+            <button type="button" class="ghost copy-model-btn" data-model="deepseek-v4.1-flash" title="支持分时峰谷计价：工作日 09:00-12:00、14:00-18:00 为 2× 高峰，其余时段及周末 1× 谷时半价（点击下方按钮同步实时倍率）">📋 deepseek-v4.1-flash <span class="model-tag info" data-price-tag>分时峰谷</span></button>
           </div>
+          <span class="hint" style="margin-top: 5px; display: block;">前 4 个为当前全天 1× 主力模型；<code>deepseek-v4.1-flash</code> 具备分时峰谷计价（谷时更省算力）。点击下方按钮可查看全部模型的实时峰谷状态与高倍率渠道加成。</span>
           <div class="btn-group" style="margin-top: 8px;">
-            <button id="fetchModelsBtn" type="button" class="ghost">列出当前上游全部可用模型</button>
+            <button id="fetchModelsBtn" type="button" class="ghost">列出当前上游全部可用模型（含实时峰谷/倍率）</button>
           </div>
           <div id="modelsDrawer" class="models-drawer">
+            <div id="modelsPricingNotice" class="models-pricing-notice"></div>
             <div class="hint" id="modelsDrawerMeta" style="margin-bottom: 6px;"></div>
             <div class="chips" id="liveModelChips"></div>
           </div>
@@ -446,9 +699,9 @@
         <span class="hint">端口被占用时会自动顺延 +1～+4 并在上方步骤 ② 实时反映</span>
       </div>
       <div class="field">
-        <label for="rpm">限流（每分钟请求数 RPM）</label>
+        <label for="rpm">单 Key 限流（每分钟请求数 RPM）</label>
         <input id="rpm" type="number" min="1" max="10000">
-        <span class="hint">默认 28 RPM 滑动窗口排队，超速自动平滑等待</span>
+        <span class="hint">默认每个 Key 独立 28 RPM 滑动窗口排队（多账号并行不互相阻塞）</span>
       </div>
       <div class="field wide">
         <label for="outboundKeywords">出站防拦截脱敏词表（逗号分隔，自动绕过校园网网关丢包 504）</label>
@@ -521,6 +774,7 @@
           <div class="metric"><div class="k">拦截净化</div><div class="v" id="mSanitized">0</div></div>
           <div class="metric"><div class="k">协议桥接</div><div class="v" id="mBridged">0</div></div>
           <div class="metric"><div class="k">额度切 Key</div><div class="v" id="mApiFailover">0</div></div>
+          <div class="metric"><div class="k">RPM 分流</div><div class="v" id="mRpmOverflow">0</div></div>
         </div>
         <span class="hint" id="diagNicLine" style="margin-top: 4px;"></span>
         <div class="hint" id="diagBridgeLine" style="display:none; margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: rgba(96,165,250,0.12); border: 1px solid rgba(96,165,250,0.3); color: #93c5fd;"></div>
@@ -550,7 +804,7 @@
 <script>
 (function () {
   const ids = [
-    'studentId', 'password', 'baseUrl', 'gatewayPort', 'rpm', 'outboundKeywords', 'maxInputTokens',
+    'studentId', 'password', 'baseUrl', 'gatewayPort', 'rpm', 'quotaStrategy', 'outboundKeywords', 'maxInputTokens',
     'httpBind', 'socksBind', 'idleMinutes', 'startSeconds', 'proxyDomains', 'tunnelEnabled', 'directFirst'
   ];
   const $ = (id) => document.getElementById(id);
@@ -560,7 +814,9 @@
   let enginePollTimer = null;
   let apiPoolState = [];
   let apiPoolDirty = false;
-
+  let cachedQuotaSnap = null;
+  let quotaLoading = false;
+  let lastQuotaFocusRefreshAt = 0;
   function makeLocalApiId() {
     return 'api_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
   }
@@ -577,6 +833,244 @@
     hint.textContent = '共 ' + total + ' 个 · 启用 ' + enabledCount + ' 个' + (apiPoolDirty ? '（未保存）' : '');
   }
 
+  function formatPoints(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '0';
+    const rounded = Math.round(n * 10) / 10;
+    if (Math.abs(rounded - Math.round(rounded)) < 0.05) {
+      return Math.round(rounded).toLocaleString('en-US');
+    }
+    return rounded.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  }
+
+  function quotaLevelClass(pct) {
+    const n = Number(pct);
+    if (!Number.isFinite(n) || n <= 10) return 'low';
+    if (n <= 25) return 'warn';
+    return 'ok';
+  }
+
+  function formatClockTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (x) => String(x).padStart(2, '0');
+    return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  function formatResetLocal(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (x) => String(x).padStart(2, '0');
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function findQuotaKeyInfo(keyId) {
+    if (!cachedQuotaSnap || !Array.isArray(cachedQuotaSnap.keys)) return null;
+    return cachedQuotaSnap.keys.find((k) => k && k.id === keyId) || null;
+  }
+
+  function renderQuotaSummary(snap) {
+    const textEl = $('quotaSummaryText');
+    const barEl = $('quotaSummaryBar');
+    const fillEl = $('quotaSummaryBarFill');
+    const subEl = $('quotaSummarySub');
+    const updEl = $('quotaUpdatedAt');
+    if (!textEl || !barEl || !fillEl || !subEl || !updEl) return;
+
+    if (!snap || snap.running === false) {
+      textEl.textContent = '算力额度：网关未运行';
+      barEl.style.display = 'none';
+      subEl.textContent = '';
+      updEl.textContent = quotaLoading ? '查询中…' : '未连接';
+      return;
+    }
+
+    const s = snap.summary || {};
+    if ((s.activeKeys || 0) === 0 && apiPoolState.length === 0) {
+      textEl.textContent = '算力额度：尚未添加后端 API Key';
+      barEl.style.display = 'none';
+      subEl.textContent = '';
+      updEl.textContent = '—';
+      return;
+    }
+
+    if ((s.knownKeys || 0) === 0) {
+      textEl.textContent = quotaLoading
+        ? '算力额度：正在查询 /v1/me…'
+        : '算力额度：尚未同步（点击右侧「刷新额度」立即查询）';
+      barEl.style.display = 'none';
+      subEl.textContent = snap.error ? ('错误：' + snap.error) : '';
+      updEl.textContent = quotaLoading ? '查询中…' : '未查询';
+      return;
+    }
+
+    const dailyPct = Number.isFinite(Number(s.dailyRemainingPct)) ? Number(s.dailyRemainingPct) : 0;
+    textEl.textContent = '总余量 ' + formatPoints(s.totalRemainingPoints)
+      + ' 算力值（周期 ' + formatPoints(s.dailyRemainingPoints) + '/' + formatPoints(s.dailyMaxPoints)
+      + ' · 临时 ' + formatPoints(s.walletBalancePoints) + '）';
+
+    if ((s.dailyMaxPoints || 0) > 0) {
+      barEl.style.display = 'block';
+      const cls = quotaLevelClass(dailyPct);
+      fillEl.className = cls;
+      fillEl.style.width = Math.max(0, Math.min(100, dailyPct)) + '%';
+    } else {
+      barEl.style.display = 'none';
+    }
+
+    const subParts = [];
+    if (s.availableDailyKeys > 0) subParts.push('周期可用 ' + s.availableDailyKeys);
+    if (s.availableWalletKeys > 0) subParts.push('仅临时 ' + s.availableWalletKeys);
+    if (s.exhaustedKeys > 0) subParts.push('已耗尽 ' + s.exhaustedKeys);
+    if (s.earliestResetCountdown) subParts.push('最早重置 ' + s.earliestResetCountdown);
+    subEl.textContent = subParts.join(' · ');
+
+    if (quotaLoading) {
+      updEl.textContent = '刷新中…';
+    } else if (snap.updatedAt) {
+      updEl.textContent = '更新于 ' + formatClockTime(snap.updatedAt);
+      updEl.title = '60 秒本地缓存（1 单位 = 100 算力值）';
+    } else {
+      updEl.textContent = '已同步';
+    }
+  }
+
+  function makePill(text, cls) {
+    const el = document.createElement('span');
+    el.className = 'qpill ' + (cls || 'muted');
+    el.textContent = text;
+    return el;
+  }
+
+  function makeSep() {
+    const el = document.createElement('span');
+    el.className = 'qsep';
+    el.textContent = '·';
+    return el;
+  }
+
+  function fillQuotaLine(lineEl, item) {
+    lineEl.innerHTML = '';
+    if (!item) return;
+
+    if (item.enabled === false) {
+      lineEl.appendChild(makePill('已停用', 'muted'));
+      const info = findQuotaKeyInfo(item.id);
+      if (info && info.quota) {
+        lineEl.appendChild(makeSep());
+        const t = document.createElement('span');
+        t.textContent = '周期 ' + formatPoints(info.quota.dailyRemainingPoints) + '/' + formatPoints(info.quota.dailyMaxPoints)
+          + ' · 临时 ' + formatPoints(info.quota.walletBalancePoints);
+        lineEl.appendChild(t);
+      }
+      return;
+    }
+
+    if (!item.hasKey) {
+      lineEl.appendChild(makePill('未保存', 'muted'));
+      const hint = document.createElement('span');
+      hint.textContent = '保存配置后自动查询实时算力额度';
+      lineEl.appendChild(hint);
+      return;
+    }
+
+    const info = findQuotaKeyInfo(item.id);
+    if (!info) {
+      lineEl.appendChild(makePill(quotaLoading ? '查询中' : '未查询', 'muted'));
+      const hint = document.createElement('span');
+      hint.textContent = quotaLoading ? '正在获取 /v1/me 算力余额…' : '点击右上角「刷新额度」同步该账号余额';
+      lineEl.appendChild(hint);
+      return;
+    }
+
+    if (info.active) {
+      lineEl.appendChild(makePill('当前', 'active'));
+    }
+
+    const q = info.quota;
+    if (info.state === 'daily') {
+      const pct = q ? q.dailyRemainingPct : 100;
+      lineEl.appendChild(makePill('周期可用', quotaLevelClass(pct)));
+    } else if (info.state === 'wallet_only') {
+      lineEl.appendChild(makePill('仅临时额度', 'warn'));
+    } else if (info.state === 'exhausted') {
+      lineEl.appendChild(makePill(info.passiveExhausted ? '上游报耗尽' : '额度耗尽', 'low'));
+    } else if (info.error) {
+      lineEl.appendChild(makePill('查询失败', 'low'));
+    } else {
+      lineEl.appendChild(makePill('未查询', 'muted'));
+    }
+
+    if (q) {
+      const pct = Number.isFinite(Number(q.dailyRemainingPct)) ? Number(q.dailyRemainingPct) : 0;
+      if ((q.dailyMaxPoints || 0) > 0) {
+        const bar = document.createElement('div');
+        bar.className = 'qbar mini';
+        const barFill = document.createElement('i');
+        barFill.className = quotaLevelClass(pct);
+        barFill.style.width = Math.max(0, Math.min(100, pct)) + '%';
+        bar.appendChild(barFill);
+        lineEl.appendChild(bar);
+      }
+
+      const dailySpan = document.createElement('span');
+      dailySpan.innerHTML = '周期 <span class="qval">' + formatPoints(q.dailyRemainingPoints)
+        + '/' + formatPoints(q.dailyMaxPoints) + '</span> (' + pct + '%)';
+      lineEl.appendChild(dailySpan);
+
+      lineEl.appendChild(makeSep());
+      const walletSpan = document.createElement('span');
+      walletSpan.innerHTML = '临时 <span class="qval">' + formatPoints(q.walletBalancePoints) + '</span>';
+      lineEl.appendChild(walletSpan);
+
+      if (q.countdown) {
+        lineEl.appendChild(makeSep());
+        const resetSpan = document.createElement('span');
+        resetSpan.textContent = '重置 ' + q.countdown;
+        if (q.resetAt) resetSpan.title = '预计本地重置时间：' + formatResetLocal(q.resetAt);
+        lineEl.appendChild(resetSpan);
+      }
+
+      if (info.stale) {
+        const staleSpan = document.createElement('span');
+        staleSpan.style.color = '#eab308';
+        staleSpan.textContent = '(缓存)';
+        lineEl.appendChild(staleSpan);
+      }
+    }
+
+    if (info.error) {
+      lineEl.appendChild(makeSep());
+      const errSpan = document.createElement('span');
+      errSpan.className = 'qerr';
+      errSpan.textContent = String(info.error).slice(0, 80);
+      errSpan.title = String(info.error);
+      lineEl.appendChild(errSpan);
+    }
+
+    if (info.rateLimit) {
+      const rl = info.rateLimit;
+      lineEl.appendChild(makeSep());
+      const rpmSpan = document.createElement('span');
+      rpmSpan.innerHTML = 'RPM <span class="qval">' + (rl.admitted || 0) + '/' + (rl.rpm || 28) + '</span>'
+        + ((rl.waiting || 0) > 0 ? (' (排队 ' + rl.waiting + ')') : '');
+      lineEl.appendChild(rpmSpan);
+    }
+  }
+
+  function refreshApiPoolQuotaLines() {
+    const listEl = $('apiPoolList');
+    if (!listEl) return;
+    const lines = listEl.querySelectorAll('.api-quota-line[data-quota-key-id]');
+    lines.forEach((lineEl) => {
+      const keyId = lineEl.getAttribute('data-quota-key-id');
+      const item = apiPoolState.find((x) => x && x.id === keyId);
+      if (item) fillQuotaLine(lineEl, item);
+    });
+  }
+
   function renderApiPool() {
     const listEl = $('apiPoolList');
     if (!listEl) return;
@@ -587,16 +1081,20 @@
       empty.textContent = '暂无后端 API Key，请在下方粘贴 Key 后点击「+ 添加」。';
       listEl.appendChild(empty);
       updateApiPoolHint();
+      renderQuotaSummary(cachedQuotaSnap);
       return;
     }
     apiPoolState.forEach((item, index) => {
       const row = document.createElement('div');
       row.className = 'api-row' + (item.enabled === false ? ' disabled' : '');
 
+      const mainRow = document.createElement('div');
+      mainRow.className = 'api-row-main';
+
       const rank = document.createElement('span');
       rank.className = 'api-rank';
       rank.textContent = '#' + (index + 1);
-      row.appendChild(rank);
+      mainRow.appendChild(rank);
 
       const labelInput = document.createElement('input');
       labelInput.type = 'text';
@@ -609,7 +1107,7 @@
         apiPoolDirty = true;
         updateApiPoolHint();
       });
-      row.appendChild(labelInput);
+      mainRow.appendChild(labelInput);
 
       const keyInput = document.createElement('input');
       keyInput.type = 'password';
@@ -623,7 +1121,7 @@
         apiPoolDirty = true;
         updateApiPoolHint();
       });
-      row.appendChild(keyInput);
+      mainRow.appendChild(keyInput);
 
       const ops = document.createElement('div');
       ops.className = 'api-ops';
@@ -683,10 +1181,19 @@
       });
       ops.appendChild(delBtn);
 
-      row.appendChild(ops);
+      mainRow.appendChild(ops);
+      row.appendChild(mainRow);
+
+      const quotaLine = document.createElement('div');
+      quotaLine.className = 'api-quota-line';
+      quotaLine.setAttribute('data-quota-key-id', item.id);
+      fillQuotaLine(quotaLine, item);
+      row.appendChild(quotaLine);
+
       listEl.appendChild(row);
     });
     updateApiPoolHint();
+    renderQuotaSummary(cachedQuotaSnap);
   }
 
   function absorbNewApiInputs(requireNonEmpty) {
@@ -739,12 +1246,14 @@
 
   function flashButtonCopied(btn) {
     if (!btn) return;
-    if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent;
+    if (!btn.classList.contains('copied')) {
+      btn._origHtml = btn.innerHTML;
+    }
     btn.textContent = '✓ 已复制';
     btn.classList.add('copied');
     if (btn._copyTimer) clearTimeout(btn._copyTimer);
     btn._copyTimer = setTimeout(() => {
-      btn.textContent = btn.dataset.origLabel || btn.textContent;
+      if (typeof btn._origHtml === 'string') btn.innerHTML = btn._origHtml;
       btn.classList.remove('copied');
     }, 1600);
   }
@@ -932,9 +1441,12 @@
     const tunnelEnabled = view ? Boolean(view.tunnelEnabled) : true;
     const directFirst = view ? (view.directFirst !== false) : true;
     const route = gwSnap && gwSnap.lastRoute ? gwSnap.lastRoute : '';
-    const keySummary = activeCount > 1 ? (activeCount + ' 个后端 API 按优先级轮询') : 'API Key 已配置';
+    const strategyText = (view && view.quotaStrategy === 'priority') ? '严格优先级' : '周期额度优先';
+    const overflowText = (view && view.rpmOverflowEnabled) ? '·RPM分流开' : '';
+    const keySummary = activeCount > 1
+      ? (activeCount + ' 个后端 API（' + strategyText + overflowText + '）')
+      : 'API Key 已配置';
     const ruleSummary = directFirst ? '直连优先→不可用切 VPN' : '强制专属 VPN';
-
     if (!hasKey) {
       badge.className = 'badge warn';
       badge.textContent = '待填 API Key';
@@ -970,6 +1482,12 @@
     $('mSanitized').textContent = String(c.sanitized || 0);
     if ($('mBridged')) $('mBridged').textContent = String(c.responsesBridged || 0);
     if ($('mApiFailover')) $('mApiFailover').textContent = String(c.apiKeyFailovers || 0);
+    if ($('mRpmOverflow')) $('mRpmOverflow').textContent = String(c.rpmOverflows || 0);
+    if (snap.quota) {
+      cachedQuotaSnap = { running: true, ...snap.quota };
+      renderQuotaSummary(cachedQuotaSnap);
+      refreshApiPoolQuotaLines();
+    }
     const bridgeLine = $('diagBridgeLine');
     if (bridgeLine) {
       const pb = snap.protocolBridge || {};
@@ -1012,6 +1530,7 @@
       right.style.color = codeColor;
       const tags = [];
       if (r.apiKeyFailovers) tags.push('[切Key×' + r.apiKeyFailovers + '→' + (r.apiKeyLabel || ('#' + r.apiKeyPriority)) + ']');
+      if (r.rpmOverflowed) tags.push('[RPM分流]');
       if (r.apiPoolExhausted) tags.push('[全部额度用尽]');
       if (r.outboundRewrites) tags.push('[脱敏×' + r.outboundRewrites + ']');
       if (r.circuitWaitedMs) tags.push('[熔断等' + Math.ceil(r.circuitWaitedMs / 1000) + 's]');
@@ -1027,6 +1546,48 @@
 
   let cachedConfigView = null;
 
+  async function fetchQuota(force, quiet) {
+    if (quotaLoading) return cachedQuotaSnap;
+    const btn = $('refreshQuotaBtn');
+    quotaLoading = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '刷新中…';
+    }
+    renderQuotaSummary(cachedQuotaSnap);
+    try {
+      const res = await call(force ? 'quota:refresh' : 'quota:status', { includeDisabled: true });
+      if (res) {
+        cachedQuotaSnap = res;
+        lastQuotaFocusRefreshAt = Date.now();
+      }
+      renderQuotaSummary(cachedQuotaSnap);
+      refreshApiPoolQuotaLines();
+      if (!quiet) {
+        if (res && res.ok) {
+          const s = res.summary || {};
+          show('✓ 算力额度已刷新：总余量 ' + formatPoints(s.totalRemainingPoints || 0)
+            + '（周期 ' + formatPoints(s.dailyRemainingPoints || 0)
+            + ' · 临时 ' + formatPoints(s.walletBalancePoints || 0) + '）', 'ok');
+        } else {
+          show('刷新算力额度失败：' + ((res && res.error) || '网关未就绪'), 'err');
+        }
+      }
+      return res;
+    } catch (error) {
+      if (!quiet) show('刷新算力额度异常：' + ((error && error.message) || error), 'err');
+      return null;
+    } finally {
+      quotaLoading = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '刷新额度';
+      }
+      renderQuotaSummary(cachedQuotaSnap);
+      refreshApiPoolQuotaLines();
+    }
+  }
+
   async function load(silent) {
     if (!silent) show('正在读取配置…');
     try {
@@ -1041,7 +1602,16 @@
         if (id === 'password') { el.value = ''; continue; }
         if (id === 'tunnelEnabled') { el.value = view.tunnelEnabled ? 'true' : 'false'; continue; }
         if (id === 'directFirst') { el.value = view.directFirst !== false ? 'true' : 'false'; continue; }
+        if (id === 'quotaStrategy') { el.value = view.quotaStrategy === 'priority' ? 'priority' : 'daily_first'; continue; }
         el.value = view[id] === undefined || view[id] === null ? '' : view[id];
+      }
+      if ($('rpmOverflowEnabled')) {
+        $('rpmOverflowEnabled').checked = Boolean(view.rpmOverflowEnabled);
+      }
+      if (snap && snap.running && snap.quota) {
+        cachedQuotaSnap = { running: true, ...snap.quota };
+      } else if (snap && snap.running === false) {
+        cachedQuotaSnap = { running: false };
       }
       apiPoolState = Array.isArray(view.apiKeys)
         ? view.apiKeys.map((item) => ({
@@ -1064,6 +1634,13 @@
 
       updateAuthCard(view, snap);
       if (snap) renderDiagnostics(snap);
+
+      if (snap && snap.running && (view.activeApiKeyCount || 0) > 0) {
+        const s = cachedQuotaSnap && cachedQuotaSnap.summary;
+        if (!s || (s.knownKeys || 0) === 0) {
+          void fetchQuota(false, true);
+        }
+      }
 
       if (!silent) {
         const warn = (view.warnings || []).filter(Boolean);
@@ -1088,6 +1665,9 @@
       if (id === 'outboundKeywords' || id === 'maxInputTokens') { payload[id] = el.value; continue; }
       if (el.value === '') continue;
       payload[id] = el.value;
+    }
+    if ($('rpmOverflowEnabled')) {
+      payload.rpmOverflowEnabled = Boolean($('rpmOverflowEnabled').checked);
     }
     if (apiPoolDirty || apiPoolState.length > 0) {
       payload.apiKeys = apiPoolState.map((item) => {
@@ -1115,6 +1695,9 @@
       if (result.restartError) lines.push('网关重启异常：' + result.restartError);
       show(lines.join('\n'), result.restartError ? 'err' : 'ok');
       await Promise.allSettled([load(true), refreshEngine()]);
+      if (!result.restartError && apiPoolState.some((x) => x.enabled !== false)) {
+        void fetchQuota(true, true);
+      }
     } catch (error) {
       show('保存失败：' + (error && error.message ? error.message : error), 'err');
     } finally {
@@ -1132,8 +1715,18 @@
       activeLivePort = Number(snap.port) || activeLivePort;
       updateEndpointPreview();
       const t = snap.tunnel || {};
+      const rl = snap.rateLimit || {};
+      const keyCount = (snap.apiPool && snap.apiPool.active) || Object.keys(rl.perKey || {}).length || 1;
+      const rpmSummary = rl.totalCapacityRpm && rl.totalCapacityRpm > (snap.rpm || 0)
+        ? ((rl.admitted || 0) + '/' + rl.totalCapacityRpm + ' RPM（单 Key ' + snap.rpm + ' × ' + keyCount + '，排队 ' + (rl.waiting || snap.waiting || 0) + '）')
+        : (snap.rpm + ' RPM（排队 ' + (snap.waiting || 0) + '）');
+      const qs = snap.quota && snap.quota.summary;
+      const quotaLine = qs && qs.knownKeys > 0
+        ? ('算力余量：总 ' + formatPoints(qs.totalRemainingPoints) + '（周期 ' + formatPoints(qs.dailyRemainingPoints) + '/' + formatPoints(qs.dailyMaxPoints) + ' · 临时 ' + formatPoints(qs.walletBalancePoints) + '）')
+        : '';
       show([
-        '守护网关监听：http://127.0.0.1:' + snap.port + '/v1 · 限流 ' + snap.rpm + ' RPM（排队 ' + (snap.waiting || 0) + '）',
+        '守护网关监听：http://127.0.0.1:' + snap.port + '/v1 · 限流 ' + rpmSummary,
+        quotaLine,
         '私有隧道：' + (t.state || '未知') + (t.pid ? ' (PID ' + t.pid + ')' : '') + (t.external ? ' [复用外部实例]' : ''),
         '最近路由：' + (snap.lastRoute || '尚未发起请求'),
         (t.hint || t.lastError) ? ('隧道提示：' + (t.hint || t.lastError)) : '',
@@ -1182,6 +1775,93 @@
     }
   }
 
+  function buildModelPricingTooltip(m) {
+    const p = m && m.pricing;
+    if (!p) return m && m.id ? m.id : '';
+    const parts = [];
+    if (p.badge) parts.push('当前倍率：' + p.badge);
+    if (p.effectiveInputPrice !== null && p.effectiveOutputPrice !== null) {
+      parts.push('实时单价（输入/输出）：' + p.effectiveInputPrice + ' / ' + p.effectiveOutputPrice);
+    }
+    if (p.nextChange && p.nextChange.label) {
+      parts.push('下次切换：' + p.nextChange.label);
+    }
+    if (p.scheduleSummary) {
+      parts.push('峰谷规则：' + p.scheduleSummary);
+    } else if (p.isSurcharge) {
+      parts.push('当前为高倍率渠道加成模型，消耗算力高于常规 1× 模型');
+    } else {
+      parts.push('全天固定 1× 计价');
+    }
+    return parts.join(' | ');
+  }
+
+  function createModelPriceTag(pricing) {
+    if (!pricing || !pricing.badge) return null;
+    const span = document.createElement('span');
+    const tone = pricing.tone === 'bad' ? 'bad' : (pricing.tone === 'warn' ? 'warn' : 'ok');
+    span.className = 'model-tag ' + tone;
+    span.setAttribute('data-price-tag', '');
+    span.textContent = pricing.badge;
+    return span;
+  }
+
+  function renderModelsPricingNotice(summary) {
+    const box = $('modelsPricingNotice');
+    if (!box) return;
+    if (!summary) {
+      box.classList.remove('open');
+      box.textContent = '';
+      return;
+    }
+    const lines = [];
+    const scheduled = Array.isArray(summary.scheduledModels) ? summary.scheduledModels : [];
+    const surcharges = Array.isArray(summary.surchargeModels) ? summary.surchargeModels : [];
+    if (scheduled.length > 0) {
+      const desc = scheduled.map((s) => {
+        const extra = [];
+        if (s.nextChange && s.nextChange.label) extra.push(s.nextChange.label);
+        if (s.scheduleSummary) extra.push(s.scheduleSummary);
+        return s.id + ' 当前 ' + s.badge + (extra.length ? '（' + extra.join('；') + '）' : '');
+      }).join('；');
+      lines.push('🕒 分时峰谷：' + desc);
+    }
+    if (surcharges.length > 0) {
+      const sample = surcharges.slice(0, 3).map((s) => s.id + ' ' + s.badge).join('、');
+      lines.push('⚡ 渠道加成：当前 ' + surcharges.length + ' 个模型为高倍率（如 ' + sample + (surcharges.length > 3 ? ' 等' : '') + '），日常建议优先选用 1× 模型。');
+    }
+    if (lines.length > 0) {
+      box.textContent = lines.join('\n');
+      box.style.whiteSpace = 'pre-line';
+      box.classList.add('open');
+    } else {
+      box.classList.remove('open');
+      box.textContent = '';
+    }
+  }
+
+  function syncPresetModelBadges(models) {
+    const container = $('presetModelChips');
+    if (!container || !Array.isArray(models)) return;
+    const byId = new Map();
+    models.forEach((m) => { if (m && m.id) byId.set(m.id, m); });
+    container.querySelectorAll('.copy-model-btn').forEach((btn) => {
+      const id = btn.getAttribute('data-model');
+      const matched = id ? byId.get(id) : null;
+      if (!matched || !matched.pricing) return;
+      btn.title = buildModelPricingTooltip(matched);
+      const oldTag = btn.querySelector('[data-price-tag]');
+      const nextTag = createModelPriceTag(matched.pricing);
+      if (nextTag) {
+        if (oldTag) oldTag.replaceWith(nextTag);
+        else btn.appendChild(nextTag);
+      }
+      if (!btn.classList.contains('copied')) {
+        btn._origHtml = btn.innerHTML;
+      }
+    });
+  }
+
   async function fetchModels() {
     const btn = $('fetchModelsBtn');
     const drawer = $('modelsDrawer');
@@ -1189,6 +1869,7 @@
     const chips = $('liveModelChips');
     btn.disabled = true;
     drawer.classList.add('open');
+    renderModelsPricingNotice(null);
     meta.textContent = '正在通过本地守护网关拉取实时模型列表（校外首次拉取可能需等待数秒建立隧道）…';
     chips.innerHTML = '';
     try {
@@ -1198,18 +1879,23 @@
         show('获取模型列表失败：' + ((res && res.error) || '未知错误'), 'err');
         return;
       }
-      meta.textContent = '✓ 共获取到 ' + res.count + ' 个实时可用模型（点击任一按钮即可复制模型 ID）：';
+      renderModelsPricingNotice(res.pricingSummary);
+      syncPresetModelBadges(res.models);
+      meta.textContent = '✓ 共获取到 ' + res.count + ' 个实时可用模型（点击任一按钮即可复制模型 ID，悬停可查看详细峰谷/单价）：';
       res.models.forEach((m) => {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'ghost copy-model-btn';
         b.setAttribute('data-model', m.id);
         const ctxStr = m.contextWindow >= 1000 ? (' · ' + Math.round(m.contextWindow / 1000) + 'K') : '';
-        b.textContent = '📋 ' + m.id + ctxStr;
+        b.appendChild(document.createTextNode('📋 ' + m.id + ctxStr));
+        const tag = createModelPriceTag(m.pricing);
+        if (tag) b.appendChild(tag);
+        if (m.pricing) b.title = buildModelPricingTooltip(m);
         chips.appendChild(b);
       });
       bindModelCopyButtons(chips);
-      show('已从上游同步 ' + res.count + ' 个可用模型。', 'ok');
+      show('已从上游同步 ' + res.count + ' 个可用模型与实时倍率。', 'ok');
       await load(true);
     } catch (error) {
       meta.textContent = '请求异常：' + ((error && error.message) || error);
@@ -1233,6 +1919,9 @@
       if (absorbNewApiInputs(true)) show('已加入后端 API 列表，点击「保存凭据并重启网关」后生效。', 'ok');
     }
   });
+  if ($('refreshQuotaBtn')) {
+    $('refreshQuotaBtn').addEventListener('click', () => fetchQuota(true, false));
+  }
   $('fetchModelsBtn').addEventListener('click', fetchModels);
   $('refreshDiagBtn').addEventListener('click', status);
   $('refreshRuntimeBtn').addEventListener('click', refreshEngine);
@@ -1331,11 +2020,24 @@
     init();
   }
 
+  function maybeRefreshOnFocus() {
+    const now = Date.now();
+    if (now - lastQuotaFocusRefreshAt >= 30000) {
+      lastQuotaFocusRefreshAt = now;
+      void fetchQuota(false, true);
+    }
+  }
+
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       load(true);
       refreshEngine();
+      maybeRefreshOnFocus();
     }
+  });
+
+  window.addEventListener('focus', () => {
+    maybeRefreshOnFocus();
   });
 })();
 </script>

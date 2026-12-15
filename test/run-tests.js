@@ -23,6 +23,7 @@ const { loadConfig } = require(path.join(root, 'lib/config.js'));
 const transport = require(path.join(root, 'lib/transport.js'));
 const { TunnelManager } = require(path.join(root, 'lib/tunnel.js'));
 const { createGateway } = require(path.join(root, 'lib/gateway.js'));
+const quotaLib = require(path.join(root, 'lib/quota.js'));
 
 const scratch = process.env.PI_SCRATCH_DIR || os.tmpdir();
 const results = [];
@@ -1469,7 +1470,7 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.7.0');
+    assert.strictEqual(mf.version, '1.8.0');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
     assert.strictEqual(mf.contributes.views[0].scope, 'global');
@@ -2011,6 +2012,7 @@ async function main() {
 
     let currentCfg = baseConfig({
       baseUrl: `http://127.0.0.1:${upPort}/v1`,
+      quota: { enabled: false },
       apiKeys: [
         { id: 'a1', label: '主力', apiKey: 'pool-key-1', enabled: true },
         { id: 'a2', label: '停用', apiKey: 'pool-key-2', enabled: false },
@@ -2181,6 +2183,643 @@ async function main() {
       gwC.close();
     } finally {
       upServer.close();
+    }
+  });
+
+  await suite('v1.8.0: lib/quota.js 解析、缓存去重、重置复活与 daily_first/priority/RPM分流策略', async () => {
+    // 1) PostgreSQL 格式时间与 1 CNY = 100 算力值换算
+    const resetInfo = quotaLib.parseResetAt('2026-12-15 15:56:41.984+00');
+    assert.strictEqual(resetInfo.resetAtMs, Date.parse('2026-12-15T15:56:41.984Z'));
+    const parsed = quotaLib.parseMePayload({
+      budget_max: 20,
+      budget_spent: 11.318,
+      wallet_granted: 10,
+      wallet_spent: 5,
+      wallet_balance: 5,
+      total_remaining: 13.682,
+      budget_period: 'daily',
+      budget_reset_at: '2026-12-15 15:56:41.984+00',
+      billing_currency: 'CNY',
+    });
+    assert.ok(parsed);
+    assert.strictEqual(parsed.dailyMaxPoints, 2000);
+    assert.strictEqual(parsed.dailyRemainingPoints, 868.2);
+    assert.strictEqual(parsed.walletBalancePoints, 500);
+    assert.strictEqual(parsed.totalRemainingPoints, 1368.2);
+    assert.strictEqual(parsed.dailyRemainingPct, 43.41);
+
+    // 2) 虚拟时钟测试：60s 缓存 + singleflight 去重 + 越过重置时间自动复活
+    let clock = Date.parse('2026-12-15T10:00:00.000Z');
+    const resetIso = '2026-12-15 10:05:00.000+00';
+    let fetchCount = 0;
+    const fakeResponses = {
+      k1: { budget_max: 10, budget_spent: 10, wallet_balance: 5, total_remaining: 5, budget_reset_at: resetIso }, // wallet_only
+      k2: { budget_max: 10, budget_spent: 2, wallet_balance: 0, total_remaining: 8, budget_reset_at: resetIso },  // daily
+      k3: { budget_max: 10, budget_spent: 4, wallet_balance: 0, total_remaining: 6, budget_reset_at: resetIso },  // daily
+      k4: { budget_max: 10, budget_spent: 10, wallet_balance: 0, total_remaining: 0, budget_reset_at: resetIso }, // exhausted
+    };
+    const keys = [
+      { id: 'k1', label: 'A-仅临时', apiKey: 'sk-test-k1-aaaa', enabled: true, priority: 1 },
+      { id: 'k2', label: 'B-周期1', apiKey: 'sk-test-k2-bbbb', enabled: true, priority: 2 },
+      { id: 'k3', label: 'C-周期2', apiKey: 'sk-test-k3-cccc', enabled: true, priority: 3 },
+      { id: 'k4', label: 'D-已耗尽', apiKey: 'sk-test-k4-dddd', enabled: true, priority: 4 },
+    ];
+    let strategy = 'daily_first';
+    let overflowOnRpm = false;
+    const qm = quotaLib.createQuotaManager({
+      getConfig: () => ({
+        apiKeys: keys,
+        quota: { enabled: true, strategy, overflowOnRpm, cacheMs: 60000, timeoutMs: 2000 },
+      }),
+      now: () => clock,
+      fetchQuota: async (entry) => {
+        fetchCount += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        return { ok: true, status: 200, error: '', quota: quotaLib.parseMePayload(fakeResponses[entry.id]) };
+      },
+      log: () => {},
+    });
+
+    // singleflight 并发去重
+    const [f1, f2] = await Promise.all([qm.fetchKey(keys[0]), qm.fetchKey(keys[0])]);
+    assert.strictEqual(fetchCount, 1, '同 Key 并发抓取必须 singleflight 去重');
+    assert.strictEqual(f1.quota.walletBalancePoints, 500);
+    assert.strictEqual(f2.quota.walletBalancePoints, 500);
+
+    // TTL 内命中缓存不再抓取
+    clock += 30_000;
+    await qm.fetchKey(keys[0]);
+    assert.strictEqual(fetchCount, 1, '60s 缓存期内应直接命中缓存');
+
+    await qm.refreshAll({ force: false });
+    assert.strictEqual(fetchCount, 4);
+
+    // daily_first: 先消耗周期额度 (k2, k3)，再动用临时额度 (k1)，跳过已耗尽 (k4)
+    const dfRes = qm.selectCandidates(keys);
+    assert.deepStrictEqual(dfRes.candidates.map((k) => k.id), ['k2', 'k3', 'k1']);
+    assert.deepStrictEqual(dfRes.skippedExhausted.map((k) => k.id), ['k4']);
+    assert.strictEqual(dfRes.allExhausted, false);
+
+    // priority: 按列表优先级依次消耗非耗尽号 (k1, k2, k3)，跳过已耗尽 (k4)
+    strategy = 'priority';
+    const prRes = qm.selectCandidates(keys);
+    assert.deepStrictEqual(prRes.candidates.map((k) => k.id), ['k1', 'k2', 'k3']);
+    assert.deepStrictEqual(prRes.skippedExhausted.map((k) => k.id), ['k4']);
+
+    // 全部已耗尽时仍保留原始顺序兜底，以便上游返回真实错误或充值后自动恢复
+    const allExRes = qm.selectCandidates([keys[3]]);
+    assert.strictEqual(allExRes.allExhausted, true);
+    assert.deepStrictEqual(allExRes.candidates.map((k) => k.id), ['k4']);
+
+    // overflowOnRpm=false（默认）: 即使 k2 满载，daily_first 仍坚持首选 k2
+    strategy = 'daily_first';
+    overflowOnRpm = false;
+    const pacerMap = {
+      k2: { rpm: 28, admitted: 28, waiting: 1, saturated: true },
+      k3: { rpm: 28, admitted: 0, waiting: 0, saturated: false },
+      k1: { rpm: 28, admitted: 0, waiting: 0, saturated: false },
+    };
+    assert.deepStrictEqual(
+      qm.selectCandidates(keys, { getPacerState: (id) => pacerMap[id] }).candidates.map((k) => k.id),
+      ['k2', 'k3', 'k1'],
+      'overflowOnRpm=false 时不得分流'
+    );
+
+    // overflowOnRpm=true: 同层（daily -> daily）k2 满载时分流至空闲的 k3
+    overflowOnRpm = true;
+    assert.deepStrictEqual(
+      qm.selectCandidates(keys, { getPacerState: (id) => pacerMap[id] }).candidates.map((k) => k.id),
+      ['k3', 'k2', 'k1'],
+      'overflowOnRpm=true 时应在同额度层级内分流至空闲号'
+    );
+
+    // 同层保护：仅剩 k2 一把 daily 号满载时，绝不为了分流提前动用仅临时额度的 k1
+    const twoKeys = [keys[0], keys[1]]; // k1(wallet_only), k2(daily 满载)
+    assert.deepStrictEqual(
+      qm.selectCandidates(twoKeys, { getPacerState: (id) => pacerMap[id] }).candidates.map((k) => k.id),
+      ['k2', 'k1'],
+      '不得跨层级提前动用临时额度'
+    );
+    // 被动耗尽标记与越过 budget_reset_at 自动复活
+    qm.markExhausted(keys[1], { status: 429, reason: 'test' });
+    assert.strictEqual(qm.classifyKey(keys[1]).state, 'exhausted');
+    clock = Date.parse('2026-12-15T10:06:00.000Z'); // 越过 10:05:00 重置点
+    assert.strictEqual(qm.classifyKey(keys[3]).state, 'unknown', '越过重置时间后原耗尽 Key 应自动复活待查');
+    assert.strictEqual(qm.classifyKey(keys[1]).state, 'unknown', '越过重置时间后被动冷却应解除');
+  });
+
+  await suite('v1.8.0: 网关 /quota 端点、每 Key 独立 RPM 窗口与智能调度集成', async () => {
+    const chatAuthLog = [];
+    const resetFuture = new Date(Date.now() + 3600_000).toISOString();
+    const meByKey = {
+      'Bearer sk-int-key-1-secret': { budget_max: 10, budget_spent: 10, wallet_balance: 3, total_remaining: 3, budget_reset_at: resetFuture },
+      'Bearer sk-int-key-2-secret': { budget_max: 10, budget_spent: 2, wallet_balance: 0, total_remaining: 8, budget_reset_at: resetFuture },
+      'Bearer sk-int-key-3-secret': { budget_max: 10, budget_spent: 1, wallet_balance: 0, total_remaining: 9, budget_reset_at: resetFuture },
+    };
+    const upServer = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const url = (req.url || '/').split('?')[0];
+        const auth = req.headers.authorization || '';
+        if (url === '/v1/models') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ data: [{ id: 'm-quota' }] }));
+          return;
+        }
+        if (url === '/v1/me') {
+          const payload = meByKey[auth];
+          if (!payload) {
+            res.writeHead(401, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'invalid key' } }));
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ...payload, budget_period: 'daily', billing_currency: 'CNY' }));
+          return;
+        }
+        chatAuthLog.push(auth);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, used: auth }));
+      });
+    });
+    await new Promise((r) => upServer.listen(0, '127.0.0.1', r));
+    const upPort = upServer.address().port;
+
+    let currentCfg = baseConfig({
+      baseUrl: `http://127.0.0.1:${upPort}/v1`,
+      rateLimit: { rpm: 2, windowMs: 400 },
+      quota: { enabled: true, strategy: 'daily_first', overflowOnRpm: false, cacheMs: 60000, timeoutMs: 2000 },
+      apiKeys: [
+        { id: 'k1', label: '号1-仅临时', apiKey: 'sk-int-key-1-secret', enabled: true },
+        { id: 'k2', label: '号2-有周期', apiKey: 'sk-int-key-2-secret', enabled: true },
+        { id: 'k3', label: '号3-停用', apiKey: 'sk-int-key-3-secret', enabled: false },
+      ],
+    });
+    const gw = createGateway({ getConfig: () => currentCfg, log: () => {}, tunnel: stubTunnel(false) });
+    await gw.listen([0]);
+    try {
+      // 1) GET /quota?refresh=1 脱敏与聚合核验
+      const qRes = await request(gw.stats.port, { method: 'GET', path: '/quota?refresh=1' });
+      assert.strictEqual(qRes.status, 200);
+      assert.ok(!qRes.text.includes('sk-int-key-1-secret'), '/quota 严禁泄漏 API Key 明文');
+      assert.ok(!qRes.text.includes('sk-int-key-2-secret'), '/quota 严禁泄漏 API Key 明文');
+      const qJson = JSON.parse(qRes.text);
+      assert.strictEqual(qJson.summary.knownKeys, 2);
+      assert.strictEqual(qJson.summary.dailyRemainingPoints, 800);
+      assert.strictEqual(qJson.summary.walletBalancePoints, 300);
+      assert.strictEqual(qJson.summary.totalRemainingPoints, 1100);
+      assert.strictEqual(qJson.summary.availableDailyKeys, 1);
+      assert.strictEqual(qJson.summary.availableWalletKeys, 1);
+
+      // 2) 默认 daily_first 主动选中号2（周期可用），不动号1的临时额度
+      chatAuthLog.length = 0;
+      const rDaily = await request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-quota', messages: [] } });
+      assert.strictEqual(rDaily.status, 200);
+      assert.deepStrictEqual(chatAuthLog, ['Bearer sk-int-key-2-secret']);
+
+      // 3) 切换为 priority 后主动选中号1
+      currentCfg = { ...currentCfg, quota: { ...currentCfg.quota, strategy: 'priority' } };
+      chatAuthLog.length = 0;
+      const rPrio = await request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-quota', messages: [] } });
+      assert.strictEqual(rPrio.status, 200);
+      assert.deepStrictEqual(chatAuthLog, ['Bearer sk-int-key-1-secret']);
+
+      // 4) 同层多号独立 RPM 窗口与 overflowOnRpm 开关对比
+      currentCfg = {
+        ...currentCfg,
+        quota: { ...currentCfg.quota, strategy: 'daily_first', overflowOnRpm: false },
+        apiKeys: [
+          { id: 'k2', label: '号2-周期', apiKey: 'sk-int-key-2-secret', enabled: true },
+          { id: 'k3', label: '号3-周期', apiKey: 'sk-int-key-3-secret', enabled: true },
+        ],
+      };
+      await request(gw.stats.port, { method: 'GET', path: '/quota?refresh=1' });
+      await new Promise((r) => setTimeout(r, 420)); // 等待上个 400ms 窗口清空
+      chatAuthLog.length = 0;
+      // overflowOnRpm=false: 3 个请求全部落到 k2，不触发分流
+      await Promise.all([
+        request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-quota', messages: [] } }),
+        request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-quota', messages: [] } }),
+        request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-quota', messages: [] } }),
+      ]);
+      assert.deepStrictEqual(chatAuthLog, ['Bearer sk-int-key-2-secret', 'Bearer sk-int-key-2-secret', 'Bearer sk-int-key-2-secret']);
+      assert.strictEqual(gw.statusSnapshot().counters.rpmOverflows, 0);
+
+      // overflowOnRpm=true: 前 2 个打在 k2，第 3 个立即分流至同层空闲的 k3
+      await new Promise((r) => setTimeout(r, 450));
+      currentCfg = { ...currentCfg, quota: { ...currentCfg.quota, overflowOnRpm: true } };
+      chatAuthLog.length = 0;
+      const startMs = Date.now();
+      await Promise.all([
+        request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-quota', messages: [] } }),
+        request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-quota', messages: [] } }),
+        request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'm-quota', messages: [] } }),
+      ]);
+      const elapsed = Date.now() - startMs;
+      assert.ok(elapsed < 350, `开启 RPM 分流后 3 个并发应利用双号独立窗口立即完成，实际耗时 ${elapsed}ms`);
+      assert.ok(chatAuthLog.includes('Bearer sk-int-key-2-secret') && chatAuthLog.includes('Bearer sk-int-key-3-secret'));
+      assert.ok(gw.statusSnapshot().counters.rpmOverflows >= 1, '应记录至少 1 次 RPM 拥塞分流');
+      assert.strictEqual(gw.statusSnapshot().rateLimit.totalCapacityRpm, 4, '总 RPM 应为单 Key(2) × 2 个启用 Key');
+    } finally {
+      gw.close();
+      upServer.close();
+    }
+  });
+
+  await suite('v1.8.0: 配置面板策略/开关持久化、quota IPC 与浮卡额度摘要行', async () => {
+    const admin = require(path.join(root, 'lib/config-admin.js'));
+    const dataDir = tempDir('quota-admin');
+    const initView = admin.readPanel({ packageRoot: root, dataPath: dataDir });
+    assert.strictEqual(initView.quotaStrategy, 'daily_first', '默认策略应为 daily_first');
+    assert.strictEqual(initView.rpmOverflowEnabled, false, '默认 RPM 拥塞分流开关应关闭');
+
+    const badSave = admin.savePanel({ packageRoot: root, dataPath: dataDir }, { quotaStrategy: 'invalid_mode' });
+    assert.strictEqual(badSave.ok, false);
+
+    const okSave = admin.savePanel({ packageRoot: root, dataPath: dataDir }, {
+      quotaStrategy: 'priority',
+      rpmOverflowEnabled: true,
+      apiKeys: [{ id: 'q1', label: '测试号', apiKey: 'sk-panel-secret-9999', enabled: true }],
+    });
+    assert.strictEqual(okSave.ok, true);
+    const afterView = admin.readPanel({ packageRoot: root, dataPath: dataDir });
+    assert.strictEqual(afterView.quotaStrategy, 'priority');
+    assert.strictEqual(afterView.rpmOverflowEnabled, true);
+    assert.ok(!JSON.stringify(afterView).includes('sk-panel-secret-9999'));
+
+    // 集成验证 main.js 的 quota:refresh / quota:status 与 onContextCardItems 额度行
+    const resetFuture = new Date(Date.now() + 7200_000).toISOString();
+    const fakeUp = http.createServer((req, res) => {
+      const url = (req.url || '/').split('?')[0];
+      if (url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'm-card' }] }));
+        return;
+      }
+      if (url === '/v1/me') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          budget_max: 20,
+          budget_spent: 5,
+          wallet_balance: 4,
+          total_remaining: 19,
+          budget_period: 'daily',
+          budget_reset_at: resetFuture,
+          billing_currency: 'CNY',
+        }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise((r) => fakeUp.listen(0, '127.0.0.1', r));
+    const fakeUpPort = fakeUp.address().port;
+
+    const pluginData = tempDir('quota-ipc');
+    fs.writeFileSync(path.join(pluginData, 'config.json'), JSON.stringify({
+      baseUrl: `http://127.0.0.1:${fakeUpPort}/v1`,
+      gatewayPort: 41965,
+      apiKeys: [{ id: 'q1', label: '主号', apiKey: 'sk-ipc-secret-1234', enabled: true }],
+      tunnel: { enabled: false },
+    }), 'utf8');
+
+    delete require.cache[require.resolve(path.join(root, 'main.js'))];
+    const plugin = require(path.join(root, 'main.js'));
+    const prevPi = globalThis.pi;
+    globalThis.pi = {
+      plugin: { getDataPath: async () => pluginData },
+      commands: { register: async () => {}, unregister: async () => {} },
+      services: { register: () => {} },
+      ui: { showToast: async () => {} },
+      clipboard: { writeText: async () => {} },
+    };
+    try {
+      await plugin.onLoad();
+      await plugin._internals.startService({ log: () => {} });
+      const qRefresh = await plugin.onPanelInvoke('quota:refresh', {});
+      assert.strictEqual(qRefresh.ok, true);
+      assert.strictEqual(qRefresh.summary.totalRemainingPoints, 1900);
+      assert.ok(!JSON.stringify(qRefresh).includes('sk-ipc-secret-1234'));
+
+      const cardRows = plugin.onContextCardItems({ id: 'zhixiaohang-guard-status', locale: 'zh-CN' });
+      const quotaRow = cardRows.find((r) => r && r.id === 'quota');
+      assert.ok(quotaRow, '上下文浮卡应包含 id="quota" 算力余额行');
+      assert.ok(quotaRow.title.includes('1900'), `浮卡标题应含算力余额 1900，实际: ${quotaRow.title}`);
+      assert.strictEqual(quotaRow.status, 'completed');
+    } finally {
+      await plugin.onUnload();
+      globalThis.pi = prevPi;
+      fakeUp.close();
+    }
+  });
+
+  await suite('v1.8.0 增强: 429 冷却同层分流闭环、/v1/models 峰谷解析与多号浮卡/隐藏待机隧道', async () => {
+    // 1. Pacer markCooldown 单元测试
+    let fakeNow = 1_700_000_000_000;
+    const pacer = createPacer({ rpm: 28, windowMs: 60_000, maxWaiters: 4, now: () => fakeNow });
+    assert.strictEqual(pacer.snapshot().saturated, false);
+    pacer.markCooldown(5_000, 'upstream_429');
+    const s1 = pacer.snapshot();
+    assert.strictEqual(s1.saturated, true);
+    assert.strictEqual(s1.cooldownRemainingMs, 5_000);
+    assert.strictEqual(s1.cooldownReason, 'upstream_429');
+    assert.ok(s1.nextSlotInMs >= 5_000);
+    fakeNow += 6_000;
+    const s2 = pacer.snapshot();
+    assert.strictEqual(s2.saturated, false);
+    assert.strictEqual(s2.cooldownRemainingMs, 0);
+
+    // 2. parseModelPricing & summarizeModelsPricing 单元测试
+    const flashModel = {
+      id: 'deepseek-v4.1-flash',
+      model_info: {
+        input_price: 1,
+        output_price: 4,
+        discounts: {
+          default: {
+            kind: 'schedule',
+            timezone: 'Asia/Shanghai',
+            current: { composite_factor: 1 },
+            windows: [
+              { days: [1, 2, 3, 4, 5], start: '09:00', end: '12:00', composite_factor: 2 },
+              { days: [1, 2, 3, 4, 5], start: '14:00', end: '18:00', composite_factor: 2 },
+            ],
+          },
+        },
+      },
+    };
+    const surchargeModel = {
+      id: 'glm-5.3',
+      model_info: {
+        input_price: 4,
+        output_price: 12,
+        discounts: { default: { kind: 'flat', current: { composite_factor: 3.4 }, provider_factor: { effective: 3.4 } } },
+      },
+    };
+    const flatModel = {
+      id: 'minimax-m4',
+      model_info: {
+        input_price: 2,
+        output_price: 8,
+        discounts: { default: { kind: 'flat', current: { composite_factor: 1 } } },
+      },
+    };
+
+    // 周二 10:30（高峰 2×）
+    const peakMs = Date.parse('2026-12-15T10:30:00+08:00');
+    const peakInfo = quotaLib.parseModelPricing(flashModel, peakMs);
+    assert.strictEqual(peakInfo.kind, 'schedule');
+    assert.strictEqual(peakInfo.isPeak, true);
+    assert.strictEqual(peakInfo.isValley, false);
+    assert.strictEqual(peakInfo.effectiveFactor, 2);
+    assert.strictEqual(peakInfo.effectiveInputPrice, 2);
+    assert.strictEqual(peakInfo.effectiveOutputPrice, 8);
+    assert.strictEqual(peakInfo.badge, '高峰 2×');
+    assert.strictEqual(peakInfo.tone, 'warn');
+    assert.strictEqual(peakInfo.nextChange.at, '12:00');
+    assert.strictEqual(peakInfo.nextChange.factor, 1);
+
+    // 周二 20:00（谷时 1×）
+    const valleyMs = Date.parse('2026-12-15T20:00:00+08:00');
+    const valleyInfo = quotaLib.parseModelPricing(flashModel, valleyMs);
+    assert.strictEqual(valleyInfo.isPeak, false);
+    assert.strictEqual(valleyInfo.isValley, true);
+    assert.strictEqual(valleyInfo.effectiveFactor, 1);
+    assert.strictEqual(valleyInfo.badge, '谷时 1×');
+    assert.strictEqual(valleyInfo.tone, 'ok');
+    assert.strictEqual(valleyInfo.nextChange.at, '明日 09:00');
+    assert.strictEqual(valleyInfo.nextChange.factor, 2);
+
+    // 周六 10:30（周末谷时 1×，下次切换周一 09:00）
+    const weekendMs = Date.parse('2026-12-19T10:30:00+08:00');
+    const weekendInfo = quotaLib.parseModelPricing(flashModel, weekendMs);
+    assert.strictEqual(weekendInfo.isValley, true);
+    assert.strictEqual(weekendInfo.nextChange.at, '周一 09:00');
+
+    // 3.4× 渠道加成 & 1× 平价
+    const surInfo = quotaLib.parseModelPricing(surchargeModel, peakMs);
+    assert.strictEqual(surInfo.isSurcharge, true);
+    assert.strictEqual(surInfo.effectiveFactor, 3.4);
+    assert.strictEqual(surInfo.badge, '3.4× 加成');
+    assert.strictEqual(surInfo.tone, 'bad');
+    const flatInfo = quotaLib.parseModelPricing(flatModel, peakMs);
+    assert.strictEqual(flatInfo.isSurcharge, false);
+    assert.strictEqual(flatInfo.isPeak, false);
+    assert.strictEqual(flatInfo.badge, '1×');
+    assert.strictEqual(flatInfo.tone, 'ok');
+
+    const summary = quotaLib.summarizeModelsPricing([flatModel, flashModel, surchargeModel], peakMs);
+    assert.strictEqual(summary.peakCount, 1);
+    assert.strictEqual(summary.surchargeCount, 1);
+    assert.strictEqual(summary.scheduledModels[0].id, 'deepseek-v4.1-flash');
+    assert.strictEqual(summary.surchargeModels[0].id, 'glm-5.3');
+
+    // 3. 网关 429 非额度限流同层反馈闭环与跨层保护集成测试
+    const seen429Auth = [];
+    let k1Attempts = 0;
+    const startServer = (handler) => new Promise((resolve) => {
+      const s = http.createServer(handler);
+      s.listen(0, '127.0.0.1', () => resolve({ port: s.address().port, close: () => s.close() }));
+    });
+    let k1Should429 = true;
+    const up429 = await startServer((req, res) => {
+      const auth = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      if (req.url === '/v1/me') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        if (auth === 'sk-429-k1') {
+          return res.end(JSON.stringify({ budget_max: 10, budget_spent: 4, wallet_balance: 1, total_remaining: 7, budget_reset_at: '2099-01-01 00:00:00+00' }));
+        }
+        if (auth === 'sk-429-k2') {
+          return res.end(JSON.stringify({ budget_max: 10, budget_spent: 2, wallet_balance: 1, total_remaining: 9, budget_reset_at: '2099-01-01 00:00:00+00' }));
+        }
+        return res.end(JSON.stringify({ budget_max: 10, budget_spent: 10, wallet_balance: 5, total_remaining: 5, budget_reset_at: '2099-01-01 00:00:00+00' }));
+      }
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ data: [{ id: 'minimax-m4' }] }));
+      }
+      seen429Auth.push(auth);
+      if (auth === 'sk-429-k1') {
+        k1Attempts += 1;
+        if (k1Should429) {
+          res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '1' });
+          return res.end(JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'Too many requests, please retry after 1s' } }));
+        }
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, used: auth }));
+    });
+
+    let gw429Cfg = baseConfig({
+      baseUrl: `http://127.0.0.1:${up429.port}/v1`,
+      apiKey: 'sk-429-k1',
+      apiKeys: [
+        { id: 'k1', label: '主号', apiKey: 'sk-429-k1', enabled: true, priority: 1 },
+        { id: 'k2', label: '同层备号', apiKey: 'sk-429-k2', enabled: true, priority: 2 },
+        { id: 'k3', label: '临时号', apiKey: 'sk-429-k3', enabled: true, priority: 3 },
+      ],
+      rateLimit: { rpm: 28, windowMs: 60_000, maxWaiters: 8 },
+      retry: { maxRetries: 2, minDelayMs: 50, maxDelayMs: 500, hintlessBackoff: true, hintlessBaseDelayMs: 100, emptyStreamRetries: 0, circuitBreakerEnabled: false },
+      quota: { enabled: true, strategy: 'daily_first', overflowOnRpm: true, cacheMs: 60_000, timeoutMs: 2_000 },
+    });
+    const gw429 = createGateway({
+      getConfig: () => gw429Cfg,
+      tunnel: stubTunnel(false),
+      log: () => {},
+    });
+    try {
+      await gw429.listen([0]);
+      await request(gw429.stats.port, { method: 'GET', path: '/quota?refresh=1' });
+
+      // Case A: overflowOnRpm=true，k1 返回 429 后应标记冷却并立即在同层（daily）切至 k2 重试成功
+      const rA = await request(gw429.stats.port, { path: '/v1/chat/completions', body: { model: 'minimax-m4', messages: [] } });
+      assert.strictEqual(rA.status, 200);
+      assert.strictEqual(JSON.parse(rA.text).used, 'sk-429-k2', '429 后开启 overflowOnRpm 应立即同层切换至空闲 k2');
+      assert.deepStrictEqual(seen429Auth, ['sk-429-k1', 'sk-429-k2']);
+      const snapAfterA = gw429.statusSnapshot();
+      assert.ok(snapAfterA.apiPool.rpmOverflows >= 1);
+      const k1Snap = snapAfterA.quota.keys.find((k) => k.id === 'k1');
+      assert.ok(k1Snap && k1Snap.rateLimit && k1Snap.rateLimit.cooldownRemainingMs > 0, 'k1 应进入本地 429 冷却态');
+      assert.strictEqual(k1Snap.rateLimit.saturated, true);
+
+      // 冷却期内下一请求应直接选中同层未冷却的 k2，不再撞 k1
+      seen429Auth.length = 0;
+      const rA2 = await request(gw429.stats.port, { path: '/v1/chat/completions', body: { model: 'minimax-m4', messages: [] } });
+      assert.strictEqual(rA2.status, 200);
+      assert.deepStrictEqual(seen429Auth, ['sk-429-k2'], '冷却期内的下一请求应优先避开冷却中的 k1');
+
+      // Case B: 仅剩 k1 (daily) 与 k3 (wallet_only) 时，k1 遇 429 严禁跨层级切至 k3，应回落原倒计时重试
+      gw429.pacer('k1').reset();
+      gw429.pacer('k2').reset();
+      seen429Auth.length = 0;
+      k1Attempts = 0;
+      k1Should429 = true;
+      gw429Cfg = {
+        ...gw429Cfg,
+        apiKeys: [
+          { id: 'k1', label: '主号', apiKey: 'sk-429-k1', enabled: true, priority: 1 },
+          { id: 'k3', label: '临时号', apiKey: 'sk-429-k3', enabled: true, priority: 3 },
+        ],
+      };
+      setTimeout(() => { k1Should429 = false; }, 120);
+      const rB = await request(gw429.stats.port, { path: '/v1/chat/completions', body: { model: 'minimax-m4', messages: [] } });
+      assert.strictEqual(rB.status, 200);
+      assert.strictEqual(JSON.parse(rB.text).used, 'sk-429-k1');
+      assert.ok(!seen429Auth.includes('sk-429-k3'), '429 分流严禁跨层级提前动用临时额度 k3');
+      assert.ok(seen429Auth.length >= 2, '同层无空闲 Key 时应回落至原倒计时重试');
+
+      // Case C: overflowOnRpm=false 时，即使同层有空闲 k2，遇 429 也不切换，按原倒计时重试 k1
+      gw429.pacer('k1').reset();
+      gw429.pacer('k2').reset();
+      seen429Auth.length = 0;
+      k1Attempts = 0;
+      k1Should429 = true;
+      gw429Cfg = {
+        ...gw429Cfg,
+        apiKeys: [
+          { id: 'k1', label: '主号', apiKey: 'sk-429-k1', enabled: true, priority: 1 },
+          { id: 'k2', label: '同层备号', apiKey: 'sk-429-k2', enabled: true, priority: 2 },
+        ],
+        quota: { ...gw429Cfg.quota, overflowOnRpm: false },
+      };
+      setTimeout(() => { k1Should429 = false; }, 120);
+      const rC = await request(gw429.stats.port, { path: '/v1/chat/completions', body: { model: 'minimax-m4', messages: [] } });
+      assert.strictEqual(rC.status, 200);
+      assert.strictEqual(JSON.parse(rC.text).used, 'sk-429-k1');
+      assert.ok(!seen429Auth.includes('sk-429-k2'), 'overflowOnRpm=false 时遇 429 不得分流切号');
+    } finally {
+      gw429.close();
+      up429.close();
+    }
+
+    // 4. gateway:models 计价透传、providerConfigText 5 模型示例、浮卡隐藏 stopped 隧道与多号逐 Key 明细
+    const guideText = require(path.join(root, 'main.js'))._internals.providerConfigText(41900);
+    for (const mid of ['minimax-m4', 'deepseek/deepseek-v4.1-flash', 'glm-5.4', 'step-5', 'deepseek-v4.1-flash']) {
+      assert.ok(guideText.includes(mid), `providerConfigText 应包含推荐模型 ${mid}`);
+    }
+
+    const fakeUp2 = await startServer((req, res) => {
+      const auth = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      if (req.url === '/v1/me') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        if (auth === 'sk-card-primary-aaaa') {
+          return res.end(JSON.stringify({ budget_max: 10, budget_spent: 5, wallet_balance: 3, total_remaining: 8, budget_reset_at: '2099-01-01 00:00:00+00' }));
+        }
+        return res.end(JSON.stringify({ budget_max: 10, budget_spent: 10, wallet_balance: 5, total_remaining: 5, budget_reset_at: '2099-01-01 00:00:00+00' }));
+      }
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ data: [flatModel, flashModel, surchargeModel] }));
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    const pluginData2 = tempDir('quota-card-multi');
+    fs.writeFileSync(path.join(pluginData2, 'config.json'), JSON.stringify({
+      baseUrl: `http://127.0.0.1:${fakeUp2.port}/v1`,
+      apiKeys: [
+        { id: 'c1', label: '主号', apiKey: 'sk-card-primary-aaaa', enabled: true, priority: 1 },
+        { id: 'c2', label: '备号', apiKey: 'sk-card-backup-bbbb', enabled: true, priority: 2 },
+      ],
+      gateway: { host: '127.0.0.1', port: 0 },
+      tunnel: { enabled: false, directFirst: true },
+      quota: { enabled: true, strategy: 'daily_first', overflowOnRpm: false, cacheMs: 60_000, timeoutMs: 2_000 },
+    }), 'utf8');
+    delete require.cache[require.resolve(path.join(root, 'main.js'))];
+    const plugin2 = require(path.join(root, 'main.js'));
+    const prevPi2 = globalThis.pi;
+    globalThis.pi = {
+      plugin: { getDataPath: async () => pluginData2 },
+      commands: { register: async () => {}, unregister: async () => {} },
+      services: { register: () => {} },
+      ui: { showToast: async () => {} },
+      clipboard: { writeText: async () => {} },
+    };
+    try {
+      await plugin2.onLoad();
+      await plugin2._internals.startService({ log: () => {} });
+      await plugin2.onPanelInvoke('quota:refresh', {});
+
+      // 4a. gateway:models 计价字段与汇总透传
+      const modelsRes = await plugin2.onPanelInvoke('gateway:models', {});
+      assert.strictEqual(modelsRes.ok, true);
+      assert.strictEqual(modelsRes.count, 3);
+      const mFlash = modelsRes.models.find((m) => m.id === 'deepseek-v4.1-flash');
+      const mSur = modelsRes.models.find((m) => m.id === 'glm-5.3');
+      assert.ok(mFlash && mFlash.pricing && mFlash.pricing.kind === 'schedule');
+      assert.ok(mSur && mSur.pricing && mSur.pricing.isSurcharge === true);
+      assert.ok(modelsRes.pricingSummary && modelsRes.pricingSummary.surchargeCount === 1);
+      assert.strictEqual(modelsRes.pricingSummary.scheduledModels.length, 1);
+
+      // 4b. 隧道 stopped 时隐藏 tunnel 行，且 2 个启用 Key 展示逐 Key 明细行
+      const rowsStopped = plugin2.onContextCardItems({ id: 'zhixiaohang-guard-status', locale: 'zh-CN' });
+      assert.ok(!rowsStopped.some((r) => r.id === 'tunnel'), 'tunnel 为 stopped 时不应展示隧道行');
+      assert.ok(rowsStopped.some((r) => r.id === 'quota'), '应包含总览 quota 行');
+      const keyRows = rowsStopped.filter((r) => String(r.id).startsWith('quota-key-'));
+      assert.strictEqual(keyRows.length, 2, `启用 2 个 Key 时应展示 2 条逐 Key 明细行，实际 ${keyRows.length}`);
+      const serialized = JSON.stringify(keyRows);
+      assert.ok(serialized.includes('主号') && serialized.includes('备号'));
+      assert.ok(serialized.includes('aaaa') && serialized.includes('bbbb'));
+      assert.ok(!serialized.includes('sk-card-primary-aaaa') && !serialized.includes('sk-card-backup-bbbb'), '浮卡严禁泄漏完整 API Key');
+      assert.ok(keyRows[0].detail.includes('RPM'), '逐 Key 明细应包含独立 RPM 占用');
+      assert.strictEqual(keyRows[1].status, 'running', '仅剩临时额度的备号状态应为 running');
+
+      // 4c. 隧道 ready 时正常展示 tunnel 行
+      const origGw = plugin2._internals.gateway;
+      const origSnap = origGw.statusSnapshot.bind(origGw);
+      plugin2._internals.setGateway({
+        ...origGw,
+        statusSnapshot: () => ({ ...origSnap(), tunnel: { state: 'ready', pid: 4321, external: false } }),
+      });
+      const rowsReady = plugin2.onContextCardItems({ id: 'zhixiaohang-guard-status', locale: 'zh-CN' });
+      const tRow = rowsReady.find((r) => r.id === 'tunnel');
+      assert.ok(tRow && tRow.title === '隧道就绪' && tRow.status === 'completed', '隧道 ready 时应展示隧道就绪行');
+      plugin2._internals.setGateway(origGw);
+    } finally {
+      await plugin2.onUnload();
+      globalThis.pi = prevPi2;
+      fakeUp2.close();
     }
   });
 

@@ -10,6 +10,13 @@
     "rpm": 28,
     "windowMs": 60000
   },
+  "quota": {
+    "enabled": true,
+    "strategy": "daily_first",
+    "overflowOnRpm": false,
+    "cacheMs": 60000,
+    "timeoutMs": 6000
+  },
   "tunnel": {
     "enabled": true,
     "directFirst": true,
