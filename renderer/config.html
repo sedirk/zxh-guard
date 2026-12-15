@@ -746,7 +746,7 @@
           <span style="color: #60a5fa; font-weight: 600;">步骤 ①</span>：打开 PI-Desktop「设置 → 模型」，点击「添加服务 / 自定义端点」。
         </div>
         <div style="margin-bottom: 8px;">
-          <span style="color: #60a5fa; font-weight: 600;">步骤 ②</span>：接口格式可选 <b>OpenAI Responses</b> 或 <b>Chat Completions</b>（双协议兼容），填入下方本地端点后点击右侧<b>「获取列表」</b>，从左侧发现列表勾选模型并点击<b>「保存服务」</b>：
+          <span style="color: #60a5fa; font-weight: 600;">步骤 ②</span>：接口格式<b>建议优先选择 Chat Completions</b>（上游各模型对 Chat 协议的支持与前缀缓存命中更完善；网关仍兼容 OpenAI Responses 透明桥接），填入下方本地端点后点击右侧<b>「获取列表」</b>，从左侧发现列表勾选模型并点击<b>「保存服务」</b>：
           <div class="endpoint-box">
             API 端点：<span id="endpointPreview" style="color: #4ade80;">http://127.0.0.1:41900/v1</span>
             <button id="copyEndpointBtn" type="button" class="ghost" style="padding: 2px 8px; margin-left: 8px; font-size: 11px;">复制端点</button>
@@ -762,12 +762,11 @@
           <span style="color: #60a5fa; font-weight: 600;">步骤 ③</span>：同步列表后即可直接选用，或点击下方按钮一键复制常用模型 ID：
           <div class="chips" id="presetModelChips">
             <button type="button" class="ghost copy-model-btn" data-model="minimax-m4" title="全天固定 1× 计价">📋 minimax-m4 <span class="model-tag ok" data-price-tag>1×</span></button>
-            <button type="button" class="ghost copy-model-btn" data-model="deepseek/deepseek-v4.1-flash" title="全天固定 1× 计价（标准渠道 2/8）">📋 deepseek/deepseek-v4.1-flash <span class="model-tag ok" data-price-tag>1×</span></button>
             <button type="button" class="ghost copy-model-btn" data-model="glm-5.4" title="全天固定 1× 计价">📋 glm-5.4 <span class="model-tag ok" data-price-tag>1×</span></button>
             <button type="button" class="ghost copy-model-btn" data-model="step-5" title="全天固定 1× 计价">📋 step-5 <span class="model-tag ok" data-price-tag>1×</span></button>
             <button type="button" class="ghost copy-model-btn" data-model="deepseek-v4.1-flash" title="支持分时峰谷计价：工作日 09:00-12:00、14:00-18:00 为 2× 高峰，其余时段及周末 1× 谷时半价（点击下方按钮同步实时倍率）">📋 deepseek-v4.1-flash <span class="model-tag info" data-price-tag>分时峰谷</span></button>
           </div>
-          <span class="hint" style="margin-top: 5px; display: block;">前 4 个为当前全天 1× 主力模型；<code>deepseek-v4.1-flash</code> 具备分时峰谷计价（谷时更省算力）。点击下方按钮可查看全部模型的实时峰谷状态与高倍率渠道加成。</span>
+          <span class="hint" style="margin-top: 5px; display: block;">前 3 个为当前全天 1× 主力模型；<code>deepseek-v4.1-flash</code> 具备分时峰谷计价（谷时更省算力）。点击下方按钮可查看全部模型的实时峰谷状态与高倍率渠道加成。</span>
           <div class="btn-group" style="margin-top: 8px;">
             <button id="fetchModelsBtn" type="button" class="ghost">列出当前上游全部可用模型（含实时峰谷/倍率）</button>
           </div>

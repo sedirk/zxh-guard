@@ -1,5 +1,12 @@
 # 变更记录
 
+## 1.9.2
+
+- **撤除 `deepseek/deepseek-v4.1-flash` 快捷预设与示例（`renderer/config.html` + `main.js` + `test/run-tests.js`）**：
+  - 上游调整后 `deepseek/deepseek-v4.1-flash` 不再具备默认免思考优势且综合体验已全面弱于 `deepseek-v4.1-flash`，从配置面板快捷复制芯片（调整为 3 个全天 `1×` 主力模型 + `deepseek-v4.1-flash` 分时峰谷）及「显示可编辑兼容服务配置」示例中正式撤除。
+- **接口协议指引改为建议优先使用 Chat Completions（`renderer/config.html` + `main.js` + `README.md`）**：
+  - 将配置面板步骤 ②、可编辑兼容服务复制文案及 README 指引由“可选 OpenAI Responses 或 Chat Completions（双协议兼容）”更新为**建议优先选择 `Chat Completions`**（上游各模型对 Chat 协议支持与多轮前缀缓存命中更完善），同时注明网关仍保留 OpenAI Responses ↔ Chat 透明兼容桥接能力。
+
 ## 1.9.1
 
 - **修复开启自动优先级等配置保存后全部账号报错 `connect ECONNREFUSED 127.0.0.1:11081` 与额度回退原序兜底（`main.js` + `lib/tunnel.js` + `lib/transport.js` + `lib/gateway.js` + `lib/quota.js` + `renderer/config.html`）**：

@@ -1470,7 +1470,7 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.9.1');
+    assert.strictEqual(mf.version, '1.9.2');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
     assert.strictEqual(mf.contributes.views[0].scope, 'global');
@@ -2733,11 +2733,16 @@ async function main() {
       up429.close();
     }
 
-    // 4. gateway:models 计价透传、providerConfigText 5 模型示例、浮卡隐藏 stopped 隧道与多号逐 Key 明细
+    // 4. gateway:models 计价透传、providerConfigText 4 模型示例与 Chat 优先指引、浮卡隐藏 stopped 隧道与多号逐 Key 明细
     const guideText = require(path.join(root, 'main.js'))._internals.providerConfigText(41900);
-    for (const mid of ['minimax-m4', 'deepseek/deepseek-v4.1-flash', 'glm-5.4', 'step-5', 'deepseek-v4.1-flash']) {
+    for (const mid of ['minimax-m4', 'glm-5.4', 'step-5', 'deepseek-v4.1-flash']) {
       assert.ok(guideText.includes(mid), `providerConfigText 应包含推荐模型 ${mid}`);
     }
+    assert.ok(!guideText.includes('deepseek/deepseek-v4.1-flash'), 'providerConfigText 不应再包含已撤除的 deepseek/deepseek-v4.1-flash');
+    assert.match(guideText, /建议优先选择 Chat Completions/);
+    const configHtml = fs.readFileSync(path.join(root, 'renderer', 'config.html'), 'utf8');
+    assert.ok(!configHtml.includes('deepseek/deepseek-v4.1-flash'), '配置面板不应再包含已撤除的 deepseek/deepseek-v4.1-flash');
+    assert.match(configHtml, /建议优先选择 Chat Completions/);
 
     const fakeUp2 = await startServer((req, res) => {
       const auth = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
