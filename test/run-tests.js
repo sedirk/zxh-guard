@@ -161,6 +161,10 @@ function request(port, { path: p, method = 'POST', body = null, headers = {} }) 
   });
 }
 
+function httpRequest({ port, path: p, method = 'GET', body = null, headers = {} }) {
+  return request(port, { path: p, method, body, headers }).then((r) => ({ ...r, body: r.text }));
+}
+
 function baseConfig(overrides = {}) {
   const cfg = loadConfig({ packageRoot: root, logger: () => {} });
   const next = {
@@ -1470,7 +1474,7 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.9.2');
+    assert.strictEqual(mf.version, '1.10.0');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
     assert.strictEqual(mf.contributes.views[0].scope, 'global');
@@ -3268,6 +3272,498 @@ async function main() {
     assert.strictEqual(healedSnap.summary.knownKeys, 2, '隧道自愈后所有账号额度应查询成功');
     assert.ok(healedSnap.keys.every((k) => !k.error && k.state === 'daily'), '自愈后不应残留 ECONNREFUSED 错误');
     healUp.close();
+  });
+
+  await suite('v1.10.0 多端点并发模式: 互斥关闭主端口、固定槽位映射、严格锁定账号不切号、独立限流与热协调', async () => {
+    const net = require('node:net');
+    const isPortListening = (port) => new Promise((resolve) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port });
+      const done = (val) => { try { sock.destroy(); } catch {} resolve(val); };
+      sock.setTimeout(300);
+      sock.once('connect', () => done(true));
+      sock.once('error', () => done(false));
+      sock.once('timeout', () => done(false));
+    });
+
+    const seenAuths = [];
+    let failSlot1Quota = false;
+    const fakeUp = http.createServer((req, res) => {
+      const auth = String(req.headers.authorization || '');
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'minimax-m4' }] }));
+        return;
+      }
+      if (req.url === '/v1/me') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          budget_max: 20,
+          budget_spent: 2,
+          wallet_balance: 5,
+          total_remaining: 23,
+          budget_reset_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+        }));
+        return;
+      }
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        seenAuths.push(auth);
+        if (failSlot1Quota && auth === 'Bearer sk-slot-1') {
+          res.writeHead(429, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'insufficient_quota', message: 'quota exhausted for slot 1' } }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'chatcmpl-multi',
+          object: 'chat.completion',
+          choices: [{ index: 0, message: { role: 'assistant', content: `ok:${auth}` }, finish_reason: 'stop' }],
+        }));
+      });
+    });
+    await new Promise((resolve) => fakeUp.listen(0, '127.0.0.1', resolve));
+    const upPort = fakeUp.address().port;
+
+    const basePort = 42150;
+    const cfgMulti = baseConfig({
+      baseUrl: `http://127.0.0.1:${upPort}/v1`,
+      gatewayPort: basePort,
+      endpointMode: 'multi',
+      ds1214Only: false,
+      apiKeys: [
+        { id: 's1', label: '槽位1', apiKey: 'sk-slot-1', enabled: true, priority: 1 },
+        { id: 's2', label: '槽位2(停用)', apiKey: 'sk-slot-2', enabled: false, priority: 2 },
+        { id: 's3', label: '槽位3', apiKey: 'sk-slot-3', enabled: true, priority: 3 },
+      ],
+      rateLimit: { rpm: 1, windowMs: 3000, maxWaiters: 16 },
+      quota: { enabled: false, strategy: 'daily_first', autoPriorityByReset: false, overflowOnRpm: true, cacheMs: 60_000, timeoutMs: 2_000 },
+      tunnel: { ...baseConfig().tunnel, enabled: false, directFirst: true },
+    });
+    const gw = createGateway({
+      getConfig: () => cfgMulti,
+      tunnel: { status: () => ({ state: 'stopped' }), ensureReady: async () => false },
+      log: () => {},
+    });
+    try {
+      const started = await gw.listenConfigured();
+      assert.strictEqual(started.mode, 'multi');
+      assert.deepStrictEqual(started.ports, [basePort + 1, basePort + 3], '禁用槽位2不监听且槽位3固定映射+3不串号');
+      assert.strictEqual(await isPortListening(basePort), false, 'multi 模式下主端口必须关闭');
+      assert.strictEqual(await isPortListening(basePort + 1), true, '槽位1端口必须监听');
+      assert.strictEqual(await isPortListening(basePort + 2), false, '禁用槽位2端口不得监听');
+      assert.strictEqual(await isPortListening(basePort + 3), true, '槽位3端口必须监听');
+
+      // 1) 请求槽位3严格使用 sk-slot-3 并带诊断头
+      seenAuths.length = 0;
+      const r3 = await httpRequest({
+        port: basePort + 3,
+        method: 'POST',
+        path: '/v1/chat/completions',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'minimax-m4', messages: [{ role: 'user', content: 'hi' }] }),
+      });
+      assert.strictEqual(r3.status, 200);
+      assert.strictEqual(r3.headers['x-zxh-endpoint-mode'], 'multi');
+      assert.strictEqual(r3.headers['x-zxh-account-slot'], '3');
+      assert.deepStrictEqual(seenAuths, ['Bearer sk-slot-3']);
+
+      // 2) 槽位1触发额度耗尽时严格锁定该账号，绝不故障转移或分流到槽位3
+      seenAuths.length = 0;
+      failSlot1Quota = true;
+      const r1Fail = await httpRequest({
+        port: basePort + 1,
+        method: 'POST',
+        path: '/v1/chat/completions',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'minimax-m4', messages: [{ role: 'user', content: 'hi' }] }),
+      });
+      assert.strictEqual(r1Fail.status, 429, '严格锁定槽位1：额度耗尽应原样返回 429');
+      assert.deepStrictEqual(seenAuths, ['Bearer sk-slot-1'], '绝不能切号到 sk-slot-3');
+
+      // 3) 每账号独立限流：槽位1刚刚消耗完 1 RPM 窗口，槽位3立即发起新窗口请求不被槽位1阻塞
+      // （前面槽位3已用1次，先等待或直接验证 pacer 实例互相独立）
+      assert.notStrictEqual(gw.pacer('s1'), gw.pacer('s3'), '多端点不同账号必须拥有独立 RPM 限流器');
+    } finally {
+      gw.close();
+    }
+
+    // 4) main.js 热协调监听：single <-> multi 切换不重启网关/隧道且保留额度缓存
+    failSlot1Quota = false;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zxh-multi-hot-'));
+    const hotBasePort = 42160;
+    fs.writeFileSync(path.join(tmpDir, 'config.json'), JSON.stringify({
+      studentId: 'M100',
+      password: 'P1',
+      baseUrl: `http://127.0.0.1:${upPort}/v1`,
+      gatewayPort: hotBasePort,
+      endpointMode: 'single',
+      ds1214Only: false,
+      apiKeys: [
+        { id: 'm1', label: '主号A', apiKey: 'sk-slot-1', enabled: true },
+        { id: 'm2', label: '子号B', apiKey: 'sk-slot-3', enabled: true },
+      ],
+      tunnel: { enabled: false, directFirst: true },
+      quota: { enabled: true, strategy: 'daily_first', cacheMs: 60_000, timeoutMs: 2_000 },
+    }), 'utf8');
+    delete require.cache[require.resolve(path.join(root, 'main.js'))];
+    const plugin = require(path.join(root, 'main.js'));
+    const prevPi = globalThis.pi;
+    globalThis.pi = {
+      plugin: { getDataPath: async () => tmpDir },
+      commands: { register: () => {}, unregister: () => {} },
+      services: { register: () => {} },
+      ui: { showToast: async () => {} },
+      clipboard: { writeText: async () => {} },
+    };
+    try {
+      await plugin.onLoad();
+      const started = await plugin._internals.startService({ log: () => {} });
+      assert.strictEqual(started.mode, 'single');
+      assert.strictEqual(started.port, hotBasePort);
+      const gwBefore = plugin._internals.gateway;
+      assert.strictEqual(await isPortListening(hotBasePort), true);
+      assert.strictEqual(await isPortListening(hotBasePort + 1), false);
+
+      const qBefore = await plugin.onPanelInvoke('quota:refresh', {});
+      assert.strictEqual(qBefore.ok, true);
+      assert.strictEqual(qBefore.summary.knownKeys, 2);
+
+      // 切到 multi 模式：应走热协调监听，不重启网关与隧道，保留额度缓存
+      const toMulti = await plugin.onPanelInvoke('config:write', { endpointMode: 'multi' });
+      assert.strictEqual(toMulti.ok, true);
+      assert.strictEqual(toMulti.hotReloaded, true);
+      assert.strictEqual(toMulti.listenersReconciled, true);
+      assert.strictEqual(toMulti.restarted, false);
+      assert.strictEqual(plugin._internals.gateway, gwBefore, '切多端点不应重建网关实例');
+      assert.deepStrictEqual(toMulti.ports, [hotBasePort + 1, hotBasePort + 2]);
+      assert.strictEqual(await isPortListening(hotBasePort), false, '切多端点后主端口立即关闭');
+      assert.strictEqual(await isPortListening(hotBasePort + 1), true);
+      assert.strictEqual(await isPortListening(hotBasePort + 2), true);
+
+      const qAfter = await plugin.onPanelInvoke('quota:status', {});
+      assert.strictEqual(qAfter.summary.knownKeys, 2, '热协调切换端点模式必须保留额度缓存');
+
+      const cardsMulti = plugin.onContextCardItems({ id: 'zhixiaohang-guard-status', locale: 'zh-CN' });
+      assert.ok(cardsMulti.some((r) => r.id === 'gateway' && r.title.includes(`:${hotBasePort + 1}`)), '浮卡应展示多端点监听端口');
+      assert.ok(cardsMulti.some((r) => r.title.includes(`[:${hotBasePort + 2}]`)), '浮卡逐号明细应标注映射端口');
+      const guideMulti = plugin._internals.providerConfigText();
+      assert.ok(guideMulti.includes(`127.0.0.1:${hotBasePort + 1}/v1`) && guideMulti.includes(`127.0.0.1:${hotBasePort + 2}/v1`), '多端点复制说明应列出全部映射端口');
+
+      // 切回 single 模式：关闭多端口，恢复主端口监听
+      const toSingle = await plugin.onPanelInvoke('config:write', { endpointMode: 'single' });
+      assert.strictEqual(toSingle.ok, true);
+      assert.strictEqual(toSingle.listenersReconciled, true);
+      assert.strictEqual(toSingle.port, hotBasePort);
+      assert.strictEqual(await isPortListening(hotBasePort), true);
+      assert.strictEqual(await isPortListening(hotBasePort + 1), false);
+      assert.strictEqual(await isPortListening(hotBasePort + 2), false);
+    } finally {
+      await plugin.onUnload();
+      globalThis.pi = prevPi;
+      fakeUp.close();
+    }
+  });
+
+  await suite('v1.10.0 仅 DS 1214 模式 (实验性): 双通道直透传、拦截交叉组合与非法路径、多端点同步生效与 UI 标示', async () => {
+    const hits = [];
+    const fakeUp = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        hits.push({ method: req.method, url: req.url, auth: req.headers.authorization || '', body: raw });
+        if (req.url === '/v1/models') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            object: 'list',
+            data: [
+              { id: 'minimax-m4', model_info: { inbound: ['openai:chat'] } },
+              { id: 'deepseek-flash', model_info: { inbound: ['openai:chat'], display_name: 'DeepSeek Flash' } },
+              { id: 'deepseek-v4.1-flash', model_info: { inbound: ['openai:chat'], context_window: 1024000 } },
+            ],
+          }));
+          return;
+        }
+        if (req.url === '/v1/responses') {
+          const parsed = JSON.parse(raw);
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            id: 'resp_ds1214_ok',
+            object: 'response',
+            status: 'completed',
+            model: 'deepseek/deepseek-flash',
+            output: [
+              { type: 'reasoning', content: [{ type: 'reasoning_text', text: 'step1' }] },
+              { type: 'message', content: [{ type: 'output_text', text: 'ok' }] },
+            ],
+            usage: {
+              input_tokens: 1000,
+              output_tokens: 40,
+              input_tokens_details: { cached_tokens: 900 },
+            },
+            echo: {
+              model: parsed.model,
+              store: parsed.store,
+              reasoning: parsed.reasoning,
+              toolsCount: Array.isArray(parsed.tools) ? parsed.tools.length : 0,
+              prompt_cache_key: parsed.prompt_cache_key,
+              auth: req.headers.authorization || '',
+            },
+          }));
+          return;
+        }
+        if (req.url === '/v1/chat/completions') {
+          const parsed = JSON.parse(raw);
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            id: 'chatcmpl_ds1214_ok',
+            object: 'chat.completion',
+            model: 'deepseek-v4.1-flash-1214',
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'stop',
+                message: {
+                  role: 'assistant',
+                  reasoning_content: 'thinking...',
+                  content: 'ok-chat',
+                },
+              },
+            ],
+            usage: {
+              prompt_tokens: 2000,
+              completion_tokens: 50,
+              prompt_tokens_details: { cached_tokens: 1850 },
+              completion_tokens_details: { reasoning_tokens: 30 },
+            },
+            echo: {
+              model: parsed.model,
+              messagesCount: Array.isArray(parsed.messages) ? parsed.messages.length : 0,
+              auth: req.headers.authorization || '',
+            },
+          }));
+          return;
+        }
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'unexpected upstream path ' + req.url } }));
+      });
+    });
+    await new Promise((resolve) => fakeUp.listen(0, '127.0.0.1', resolve));
+    const upPort = fakeUp.address().port;
+
+    let currentCfg = baseConfig({
+      baseUrl: `http://127.0.0.1:${upPort}/v1`,
+      gatewayPort: 42170,
+      endpointMode: 'single',
+      ds1214Only: true,
+      apiKeys: [
+        { id: 'd1', label: 'DS号1', apiKey: 'sk-ds-1', enabled: true, priority: 1 },
+        { id: 'd2', label: 'DS号2', apiKey: 'sk-ds-2', enabled: true, priority: 2 },
+      ],
+      quota: { enabled: false },
+      tunnel: { ...baseConfig().tunnel, enabled: false, directFirst: true },
+    });
+    const gw = createGateway({
+      getConfig: () => currentCfg,
+      tunnel: { status: () => ({ state: 'stopped' }), ensureReady: async () => false },
+      log: () => {},
+    });
+    try {
+      const startedSingle = await gw.listenConfigured();
+      const p = startedSingle.port;
+
+      // 1) GET /v1/models 仅返双通道模型且各自声明单协议 inbound 与实验性响应头
+      const mRes = await httpRequest({ port: p, method: 'GET', path: '/v1/models' });
+      assert.strictEqual(mRes.status, 200);
+      assert.strictEqual(mRes.headers['x-zxh-ds1214-mode'], 'experimental');
+      const mJson = JSON.parse(mRes.body);
+      assert.deepStrictEqual(
+        mJson.data.map((x) => x.id),
+        ['deepseek-v4.1-flash', 'deepseek-flash'],
+        '仅 DS 1214 模式 /v1/models 必须只返回 deepseek-v4.1-flash 与 deepseek-flash',
+      );
+      assert.strictEqual(mJson.data[0].model_info.inbound[0].operation, 'responses');
+      assert.strictEqual(mJson.data[1].model_info.inbound[0].operation, 'chat');
+      assert.strictEqual(mJson.ds1214_mode.channels.length, 2);
+
+      // 2) 非法路径 /v1/messages 被本地 403 拦截
+      const msgRes = await httpRequest({
+        port: p,
+        method: 'POST',
+        path: '/v1/messages',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'hi' }] }),
+      });
+      assert.strictEqual(msgRes.status, 403);
+      assert.strictEqual(msgRes.headers['x-zxh-ds1214-blocked'], 'path_not_allowed');
+      assert.strictEqual(JSON.parse(msgRes.body).error.code, 'ds1214_path_not_allowed');
+
+      // 3) 交叉组合与非白名单模型均被本地 400 拦截（防止误落回 1017 权重）
+      const crossResp = await httpRequest({
+        port: p,
+        method: 'POST',
+        path: '/v1/responses',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'deepseek-flash', input: 'hi' }),
+      });
+      assert.strictEqual(crossResp.status, 400);
+      assert.strictEqual(crossResp.headers['x-zxh-ds1214-blocked'], 'rejected_model');
+      const crossRespErr = JSON.parse(crossResp.body).error;
+      assert.strictEqual(crossRespErr.code, 'ds1214_model_not_allowed');
+      assert.strictEqual(crossRespErr.suggested_path, '/v1/chat/completions');
+
+      const crossChat = await httpRequest({
+        port: p,
+        method: 'POST',
+        path: '/v1/chat/completions',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }] }),
+      });
+      assert.strictEqual(crossChat.status, 400);
+      assert.strictEqual(crossChat.headers['x-zxh-ds1214-blocked'], 'rejected_model');
+      const crossChatErr = JSON.parse(crossChat.body).error;
+      assert.strictEqual(crossChatErr.code, 'ds1214_model_not_allowed');
+      assert.strictEqual(crossChatErr.suggested_path, '/v1/responses');
+
+      const badModel = await httpRequest({
+        port: p,
+        method: 'POST',
+        path: '/v1/responses',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'minimax-m4', input: 'hi' }),
+      });
+      assert.strictEqual(badModel.status, 400);
+      assert.strictEqual(badModel.headers['x-zxh-ds1214-blocked'], 'rejected_model');
+      assert.strictEqual(JSON.parse(badModel.body).error.code, 'ds1214_model_not_allowed');
+
+      // 4) Responses 通道携带非空 previous_response_id 被本地 400 拦截
+      const badPrev = await httpRequest({
+        port: p,
+        method: 'POST',
+        path: '/v1/responses',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'deepseek-v4.1-flash', input: 'hi', previous_response_id: 'resp_old' }),
+      });
+      assert.strictEqual(badPrev.status, 400);
+      assert.strictEqual(badPrev.headers['x-zxh-ds1214-blocked'], 'rejected_previous_response_id');
+      assert.strictEqual(JSON.parse(badPrev.body).error.code, 'ds1214_previous_response_id_unsupported');
+
+      // 5) 合法通道 A：POST /v1/responses + deepseek-v4.1-flash 直接透传（禁桥接，store=false，保留缓存字段）
+      hits.length = 0;
+      const okResp = await httpRequest({
+        port: p,
+        method: 'POST',
+        path: '/v1/responses',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'deepseek-v4.1-flash',
+          input: 'hello',
+          store: true,
+          reasoning: { effort: 'medium' },
+          tools: [{ type: 'function', name: 'ping', parameters: { type: 'object' } }],
+          prompt_cache_key: 'cache-k1',
+        }),
+      });
+      assert.strictEqual(okResp.status, 200);
+      assert.strictEqual(okResp.headers['x-zxh-ds1214-mode'], 'experimental');
+      assert.strictEqual(okResp.headers['x-zxh-ds1214-route'], 'responses');
+      const okBody = JSON.parse(okResp.body);
+      assert.strictEqual(okBody.echo.model, 'deepseek-v4.1-flash');
+      assert.strictEqual(okBody.echo.store, false, 'store 必须规范化为 false');
+      assert.deepStrictEqual(okBody.echo.reasoning, { effort: 'medium' });
+      assert.strictEqual(okBody.echo.toolsCount, 1);
+      assert.strictEqual(okBody.echo.prompt_cache_key, 'cache-k1');
+      const respPostHits = hits.filter((h) => h.method === 'POST');
+      assert.strictEqual(respPostHits.length, 1);
+      assert.strictEqual(respPostHits[0].url, '/v1/responses', '即使上游 model_info 仅声明 chat，DS 1214 模式也严禁桥接到 /v1/chat/completions');
+
+      // 6) 合法通道 B：POST /v1/chat/completions + deepseek-flash 直接透传并采集 Chat 诊断指标
+      hits.length = 0;
+      const okChat = await httpRequest({
+        port: p,
+        method: 'POST',
+        path: '/v1/chat/completions',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: 'hi chat' }],
+        }),
+      });
+      assert.strictEqual(okChat.status, 200);
+      assert.strictEqual(okChat.headers['x-zxh-ds1214-mode'], 'experimental');
+      assert.strictEqual(okChat.headers['x-zxh-ds1214-route'], 'chat');
+      const okChatBody = JSON.parse(okChat.body);
+      assert.strictEqual(okChatBody.echo.model, 'deepseek-flash');
+      assert.strictEqual(hits.filter((h) => h.method === 'POST')[0].url, '/v1/chat/completions');
+
+      // 7) 切换为 multi 模式，DS 1214 双通道对所有活跃端点同时强制生效且各端点严格锁定账号
+      currentCfg = { ...currentCfg, endpointMode: 'multi' };
+      const rec = await gw.reconcileListeners();
+      assert.deepStrictEqual(rec.ports, [42171, 42172]);
+
+      const mMsgBlocked = await httpRequest({
+        port: 42172,
+        method: 'POST',
+        path: '/v1/messages',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'hi' }] }),
+      });
+      assert.strictEqual(mMsgBlocked.status, 403, 'multi 模式下每个端口同样强制拦截非白名单路径');
+
+      const mResp1 = await httpRequest({
+        port: 42171,
+        method: 'POST',
+        path: '/v1/responses',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'deepseek-v4.1-flash', input: 'slot1' }),
+      });
+      const mChat2 = await httpRequest({
+        port: 42172,
+        method: 'POST',
+        path: '/v1/chat/completions',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'slot2' }] }),
+      });
+      assert.strictEqual(mResp1.status, 200);
+      assert.strictEqual(mChat2.status, 200);
+      assert.strictEqual(JSON.parse(mResp1.body).echo.auth, 'Bearer sk-ds-1');
+      assert.strictEqual(JSON.parse(mChat2.body).echo.auth, 'Bearer sk-ds-2');
+      assert.strictEqual(mChat2.headers['x-zxh-ds1214-mode'], 'experimental');
+      assert.strictEqual(mChat2.headers['x-zxh-ds1214-route'], 'chat');
+      assert.strictEqual(mChat2.headers['x-zxh-account-slot'], '2');
+
+      const snap = gw.statusSnapshot();
+      assert.strictEqual(snap.ds1214Only, true);
+      assert.strictEqual(snap.ds1214.experimental, true);
+      assert.strictEqual(snap.ds1214.forwarded, 4, '应精确统计 4 次合法双通道直透传放行');
+      assert.strictEqual(snap.ds1214.blocked, 6, '应精确统计 6 次本地拦截（2路径+3模型+1prevId）');
+      assert.ok(snap.ds1214.lastBlocked && snap.ds1214.lastBlocked.code === 'ds1214_path_not_allowed');
+      assert.ok(snap.ds1214.counters.responsesRequests >= 5);
+      assert.ok(snap.ds1214.counters.chatRequests >= 3);
+      assert.ok(snap.ds1214.counters.rejectedPath >= 2);
+      assert.ok(snap.ds1214.counters.rejectedModel >= 3);
+      assert.ok(snap.ds1214.counters.rejectedPrevId >= 1);
+      assert.strictEqual(snap.ds1214.counters.modelDriftWarnings, 0, '双通道返回预期模型标签时不应误报漂移');
+      assert.ok(snap.ds1214.pools.pool_a >= 2);
+      assert.ok(snap.ds1214.pools.chat_reasoning >= 2);
+      assert.ok(snap.ds1214.counters.cacheHits >= 4);
+
+      // 8) 检查面板 HTML 包含端点模式、双通道模型芯片与实验性 DS 1214 开关且内嵌脚本合法
+      const html = fs.readFileSync(path.join(root, 'renderer/config.html'), 'utf8');
+      assert.ok(html.includes('id="endpointMode"'), 'config.html 应包含端点模式开关');
+      assert.ok(html.includes('id="ds1214Only"'), 'config.html 应包含 ds1214Only 开关');
+      assert.ok(html.includes('仅 DS 1214 模式 (实验性)'), 'config.html 必须明确标注 DS 1214 模式为(实验性)');
+      assert.ok(html.includes('data-model="deepseek-v4.1-flash"'), 'config.html 应包含 deepseek-v4.1-flash 芯片');
+      assert.ok(html.includes('data-model="deepseek-flash"'), 'config.html 应包含 deepseek-flash 芯片');
+      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+      assert.ok(scriptMatch, 'config.html 应包含内嵌脚本');
+      const vm = require('node:vm');
+      new vm.Script(scriptMatch[1], { filename: 'renderer/config.html' });
+    } finally {
+      gw.close();
+      fakeUp.close();
+    }
   });
 
   const failed = results.filter((r) => !r.ok);

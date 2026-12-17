@@ -594,6 +594,71 @@
     word-break: break-word;
   }
   code { background: #232326; padding: 2px 6px; border-radius: 4px; color: #b9b9c0; word-break: break-all; }
+  .api-rank.slot-port {
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.36);
+    color: #7dd3fc;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  .badge-exp {
+    display: inline-block;
+    padding: 1px 6px;
+    margin-left: 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    color: #fbbf24;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(245, 158, 11, 0.42);
+    vertical-align: middle;
+  }
+  .mode-panel-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 10px;
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid #303038;
+  }
+  .switch-card.experimental {
+    border-color: rgba(245, 158, 11, 0.34);
+    background: rgba(245, 158, 11, 0.06);
+  }
+  .multi-ep-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .multi-ep-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid #2e3444;
+    font-size: 11px;
+  }
+  .multi-ep-row.disabled { opacity: 0.6; }
+  .multi-ep-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .multi-ep-url { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: #4ade80; }
+  .multi-ep-ops { display: flex; align-items: center; gap: 4px; }
+  .policy-muted-note {
+    display: none;
+    grid-column: 1 / -1;
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 11px;
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.1);
+    border: 1px solid rgba(59, 130, 246, 0.28);
+  }
+  .policy-muted-note.show { display: block; }
   @media (max-width: 480px) {
     .actions button, .btn-group button { flex: 1 1 calc(50% - 6px); }
     button.primary-full { flex: 1 1 100% !important; }
@@ -690,6 +755,9 @@
           </div>
         </div>
         <div class="api-policy-grid">
+          <div id="multiModePolicyNote" class="policy-muted-note">
+            🔒 当前已选择「多端点并发模式」：以下单端点池调度/自动优先级/RPM 分流选项暂不生效，每个端口严格锁定对应账号（不切号、不分流、每账号独立限流）。切换回单端点模式后自动恢复。
+          </div>
           <div class="field">
             <label for="quotaStrategy">多号算力调度策略</label>
             <select id="quotaStrategy">
@@ -735,10 +803,37 @@
     </section>
 
     <!-- 3. 在模型面板中添加使用（三步走） -->
+    <!-- 3. 运行模式与模型面板端点（三步走） -->
     <section class="group highlight">
       <div class="section-header">
-        <h3 class="section">3. 在模型面板中添加使用</h3>
-        <span class="badge ok">3 步完成</span>
+        <h3 class="section">3. 运行模式与模型面板端点</h3>
+        <span id="modeBadge" class="badge ok">单端点轮询</span>
+      </div>
+
+      <div class="field wide">
+        <div class="mode-panel-grid">
+          <div class="field">
+            <label for="endpointMode">网关端点模式（热切换，不中断隧道与额度缓存）</label>
+            <select id="endpointMode">
+              <option value="single">单端点轮询模式（默认，仅监听主端口 :41900，多账号池自动轮询与切号）</option>
+              <option value="multi">多端点并发模式（关闭主端口，按账号顺序固定映射 :41901 / :41902 / :41903…，严格锁定账号、独立限流）</option>
+            </select>
+            <span class="hint" id="endpointModeHint">单端点模式适合单入口自动调度多账号；多端点模式适合为不同子 Agent 分配独立端口并发执行，发往某端口的请求严格锁定该槽位账号，绝不切号或分流。</span>
+          </div>
+          <div class="field">
+            <label style="margin-bottom:4px;">DS 1214 专用通道开关 <span class="badge-exp">实验性</span></label>
+            <label class="switch-card experimental" for="ds1214Only">
+              <span class="switch-card-text">
+                <span class="switch-card-title">仅 DS 1214 模式 (实验性) — 锁定 deepseek-v4.1-flash × Responses 与 deepseek-flash × Chat</span>
+                <span class="hint">实验性功能（上游不稳定且变化频繁）。开启后对所有当前活跃端点（单端点与多端点均生效）强制走实测 DS 1214 双通道直透传：仅放行 GET /v1/models（仅返这两款模型）、POST /v1/responses（锁定 deepseek-v4.1-flash，峰谷半价，拦截非空 previous_response_id）与 POST /v1/chat/completions（锁定 deepseek-flash，全天 1×），彻底禁用 Responses→Chat 自动桥接与 404 回退，交叉组合及其他路径/模型将被本地拦截。</span>
+              </span>
+              <span class="switch-toggle">
+                <input id="ds1214Only" type="checkbox">
+                <span class="switch-slider"></span>
+              </span>
+            </label>
+          </div>
+        </div>
       </div>
 
       <div class="field wide" style="line-height: 1.62; font-size: 12px; color: #cfcfd6;">
@@ -746,12 +841,23 @@
           <span style="color: #60a5fa; font-weight: 600;">步骤 ①</span>：打开 PI-Desktop「设置 → 模型」，点击「添加服务 / 自定义端点」。
         </div>
         <div style="margin-bottom: 8px;">
-          <span style="color: #60a5fa; font-weight: 600;">步骤 ②</span>：接口格式<b>建议优先选择 Chat Completions</b>（上游各模型对 Chat 协议的支持与前缀缓存命中更完善；网关仍兼容 OpenAI Responses 透明桥接），填入下方本地端点后点击右侧<b>「获取列表」</b>，从左侧发现列表勾选模型并点击<b>「保存服务」</b>：
-          <div class="endpoint-box">
+          <span style="color: #60a5fa; font-weight: 600;">步骤 ②</span>：<span id="step2ProtocolHint">接口格式<b>建议优先选择 Chat Completions</b>（上游各模型对 Chat 协议的支持与前缀缓存命中更完善；网关仍兼容 OpenAI Responses 透明桥接），填入下方本地端点后点击右侧<b>「获取列表」</b>，从左侧发现列表勾选模型并点击<b>「保存服务」</b>：</span>
+          <div id="ds1214StepWarn" class="callout warn" style="display: none; margin-top: 6px;">
+            ⚠️ <b>仅 DS 1214 模式 (实验性) 已开启</b>：所有活跃端点已强制锁定双通道直透传（禁用自动桥接与回退）——① <b>OpenAI Responses</b>（<code>POST /v1/responses</code>）请用 <code>deepseek-v4.1-flash</code>（峰谷半价）；② <b>Chat Completions</b>（<code>POST /v1/chat/completions</code>）请用 <code>deepseek-flash</code>（全天 1×，默认思考）。交叉混用会落回 1017 权重，已本地拦截。
+          </div>
+          <div class="endpoint-box" id="singleEndpointBox">
             API 端点：<span id="endpointPreview" style="color: #4ade80;">http://127.0.0.1:41900/v1</span>
             <button id="copyEndpointBtn" type="button" class="ghost" style="padding: 2px 8px; margin-left: 8px; font-size: 11px;">复制端点</button>
             <button id="copyProviderGuideBtn" type="button" class="ghost" style="padding: 2px 8px; margin-left: 4px; font-size: 11px;">复制完整说明</button><br>
             API 密钥：<span style="color: #94a3b8;">留空即可（或填任意字符如 sk-local，真实 Key 由本地网关代注入）</span>
+          </div>
+          <div class="endpoint-box" id="multiEndpointBox" style="display: none;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <span id="multiEndpointHeader" style="color:#7dd3fc;">多端点并发模式：主端口 :41900 已关闭，以下按账号顺序固定映射（严格锁定账号、不切号、独立限流）：</span>
+              <button id="copyMultiGuideBtn" type="button" class="ghost" style="padding: 2px 8px; font-size: 11px;">复制全部多端点说明</button>
+            </div>
+            <div id="multiEndpointList" class="multi-ep-list"></div>
+            <div style="margin-top:6px;">API 密钥：<span style="color: #94a3b8;">每个端点均留空即可（或填任意字符如 sk-local，对应槽位真实 Key 由本地网关严格代注入）</span></div>
           </div>
           <div class="callout info" style="margin-top: 6px;">
             💡 <b>上下文与守护说明</b>：智小航主力模型（MiniMax M4、DeepSeek V4.1、GLM-5.4、Step-5 等）支持 <b>128K–1M</b> 上下文，可在「设置 → 模型 → 高级」按需调大上下文窗口与推理档位。<br>
@@ -760,13 +866,17 @@
         </div>
         <div>
           <span style="color: #60a5fa; font-weight: 600;">步骤 ③</span>：同步列表后即可直接选用，或点击下方按钮一键复制常用模型 ID：
+          <div class="chips" id="ds1214ModelChips" style="display: none;">
+            <button type="button" class="ghost copy-model-btn" data-model="deepseek-v4.1-flash" title="仅 DS 1214 模式 (实验性) Responses 通道专用模型 ID，强制 POST /v1/responses（峰谷半价）">📋 deepseek-v4.1-flash <span class="model-tag warn">DS 1214 · Responses · 峰谷</span></button>
+            <button type="button" class="ghost copy-model-btn" data-model="deepseek-flash" title="仅 DS 1214 模式 (实验性) Chat 通道专用模型 ID，强制 POST /v1/chat/completions（全天 1×）">📋 deepseek-flash <span class="model-tag warn">DS 1214 · Chat · 1×</span></button>
+          </div>
           <div class="chips" id="presetModelChips">
             <button type="button" class="ghost copy-model-btn" data-model="minimax-m4" title="全天固定 1× 计价">📋 minimax-m4 <span class="model-tag ok" data-price-tag>1×</span></button>
             <button type="button" class="ghost copy-model-btn" data-model="glm-5.4" title="全天固定 1× 计价">📋 glm-5.4 <span class="model-tag ok" data-price-tag>1×</span></button>
             <button type="button" class="ghost copy-model-btn" data-model="step-5" title="全天固定 1× 计价">📋 step-5 <span class="model-tag ok" data-price-tag>1×</span></button>
             <button type="button" class="ghost copy-model-btn" data-model="deepseek-v4.1-flash" title="支持分时峰谷计价：工作日 09:00-12:00、14:00-18:00 为 2× 高峰，其余时段及周末 1× 谷时半价（点击下方按钮同步实时倍率）">📋 deepseek-v4.1-flash <span class="model-tag info" data-price-tag>分时峰谷</span></button>
           </div>
-          <span class="hint" style="margin-top: 5px; display: block;">前 3 个为当前全天 1× 主力模型；<code>deepseek-v4.1-flash</code> 具备分时峰谷计价（谷时更省算力）。点击下方按钮可查看全部模型的实时峰谷状态与高倍率渠道加成。</span>
+          <span class="hint" id="step3ModelHint" style="margin-top: 5px; display: block;">前 3 个为当前全天 1× 主力模型；<code>deepseek-v4.1-flash</code> 具备分时峰谷计价（谷时更省算力）。点击下方按钮可查看全部模型的实时峰谷状态与高倍率渠道加成。</span>
           <div class="btn-group" style="margin-top: 8px;">
             <button id="fetchModelsBtn" type="button" class="ghost">列出当前上游全部可用模型（含实时峰谷/倍率）</button>
           </div>
@@ -790,9 +900,9 @@
         <input id="baseUrl" type="text" placeholder="https://token.nuaa.edu.cn/v1">
       </div>
       <div class="field">
-        <label for="gatewayPort">本地网关监听端口</label>
+        <label for="gatewayPort">本地网关基准端口</label>
         <input id="gatewayPort" type="number" min="1024" max="65535">
-        <span class="hint">端口被占用时会自动顺延 +1～+4 并在上方步骤 ② 实时反映</span>
+        <span class="hint">单端点模式监听此主端口（被占用自动顺延 +1～+4）；多端点模式关闭主端口，按账号顺序固定映射至 +1、+2、+3…（如 41901、41902）</span>
       </div>
       <div class="field">
         <label for="rpm">单 Key 限流（每分钟请求数 RPM）</label>
@@ -874,6 +984,7 @@
         </div>
         <span class="hint" id="diagNicLine" style="margin-top: 4px;"></span>
         <div class="hint" id="diagBridgeLine" style="display:none; margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: rgba(96,165,250,0.12); border: 1px solid rgba(96,165,250,0.3); color: #93c5fd;"></div>
+        <div class="hint" id="diagDs1214Line" style="display:none; margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.34); color: #fcd34d;"></div>
       </div>
       <div class="field wide">
         <label>最近转发记录（最新在前）</label>
@@ -900,12 +1011,14 @@
 <script>
 (function () {
   const ids = [
-    'studentId', 'password', 'baseUrl', 'gatewayPort', 'rpm', 'quotaStrategy', 'outboundKeywords', 'maxInputTokens',
+    'studentId', 'password', 'baseUrl', 'gatewayPort', 'endpointMode', 'rpm', 'quotaStrategy', 'outboundKeywords', 'maxInputTokens',
     'httpBind', 'socksBind', 'idleMinutes', 'startSeconds', 'proxyDomains', 'tunnelEnabled', 'directFirst'
   ];
   const $ = (id) => document.getElementById(id);
   const msg = $('msg');
   let activeLivePort = 0;
+  let activeLivePorts = [];
+  let cachedLiveEndpoints = [];
   let rawConfigFilePath = '';
   let enginePollTimer = null;
   let apiPoolState = [];
@@ -913,6 +1026,18 @@
   let cachedQuotaSnap = null;
   let quotaLoading = false;
   let lastQuotaFocusRefreshAt = 0;
+  function isMultiEndpointMode() {
+    return Boolean($('endpointMode') && $('endpointMode').value === 'multi');
+  }
+  function isDs1214OnlyEnabled() {
+    return Boolean($('ds1214Only') && $('ds1214Only').checked);
+  }
+  function currentBaseGatewayPort() {
+    const typedPort = Number($('gatewayPort') && $('gatewayPort').value) || 0;
+    if (typedPort >= 1024 && typedPort <= 65535) return Math.round(typedPort);
+    if (cachedConfigView && Number(cachedConfigView.gatewayPort) >= 1024) return Math.round(Number(cachedConfigView.gatewayPort));
+    return 41900;
+  }
   function makeLocalApiId() {
     return 'api_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
   }
@@ -1167,6 +1292,7 @@
   }
 
   function isAutoPriorityEnabled() {
+    if (isMultiEndpointMode()) return false;
     return Boolean($('autoPriorityByReset') && $('autoPriorityByReset').checked);
   }
 
@@ -1267,7 +1393,11 @@
   }
 
   function updateApiPoolRanks() {
-    const autoMode = isAutoPriorityEnabled();
+    const multiMode = isMultiEndpointMode();
+    const autoMode = !multiMode && isAutoPriorityEnabled();
+    const basePort = currentBaseGatewayPort();
+    const policyNote = $('multiModePolicyNote');
+    if (policyNote) policyNote.classList.toggle('show', multiMode);
     const preview = autoMode ? computeAutoPriorityPreview() : null;
     renderAutoOrderBanner(preview);
     const listEl = $('apiPoolList');
@@ -1278,6 +1408,21 @@
       const manualRank = Number(groupEl.getAttribute('data-manual-rank')) || 1;
       const item = apiPoolState.find((x) => x && x.id === keyId);
       groupEl.innerHTML = '';
+      if (multiMode) {
+        const rank = document.createElement('span');
+        rank.className = 'api-rank';
+        rank.textContent = '#' + manualRank;
+        groupEl.appendChild(rank);
+        const mappedPort = basePort + manualRank;
+        const portBadge = document.createElement('span');
+        portBadge.className = 'api-rank slot-port';
+        portBadge.textContent = mappedPort <= 65535 ? (':' + mappedPort) : '端口超限';
+        portBadge.title = item && item.enabled === false
+          ? ('固定槽位端口 :' + mappedPort + '（当前账号已停用，保存后不监听此端口）')
+          : ('多端点模式固定映射到 127.0.0.1:' + mappedPort + '（严格锁定此账号）');
+        groupEl.appendChild(portBadge);
+        return;
+      }
       if (!autoMode) {
         const rank = document.createElement('span');
         rank.className = 'api-rank';
@@ -1446,6 +1591,7 @@
     updateApiPoolHint();
     renderQuotaSummary(cachedQuotaSnap);
     updateApiPoolRanks();
+    updateEndpointPreview();
   }
 
   function absorbNewApiInputs(requireNonEmpty) {
@@ -1548,16 +1694,156 @@
   }
 
   function currentEndpointUrl() {
-    const typedPort = Number($('gatewayPort') && $('gatewayPort').value) || 0;
-    const port = activeLivePort || typedPort || 41900;
+    const basePort = currentBaseGatewayPort();
+    if (isMultiEndpointMode()) {
+      const firstPort = activeLivePorts[0] || (basePort + 1);
+      return 'http://127.0.0.1:' + firstPort + '/v1';
+    }
+    const port = activeLivePort || basePort || 41900;
     return 'http://127.0.0.1:' + port + '/v1';
   }
 
   function updateEndpointPreview() {
+    const multi = isMultiEndpointMode();
+    const dsOnly = isDs1214OnlyEnabled();
+    const basePort = currentBaseGatewayPort();
+
     const ep = $('endpointPreview');
     if (ep) ep.textContent = currentEndpointUrl();
-  }
 
+    const badge = $('modeBadge');
+    if (badge) {
+      if (multi && dsOnly) {
+        badge.className = 'badge warn';
+        badge.textContent = '多端点 · 仅 DS 1214 (实验性)';
+      } else if (multi) {
+        badge.className = 'badge info';
+        badge.textContent = '多端点并发 (:' + (basePort + 1) + '+)';
+      } else if (dsOnly) {
+        badge.className = 'badge warn';
+        badge.textContent = '单端点 · 仅 DS 1214 (实验性)';
+      } else {
+        badge.className = 'badge ok';
+        badge.textContent = '单端点轮询';
+      }
+    }
+
+    const dsWarn = $('ds1214StepWarn');
+    if (dsWarn) dsWarn.style.display = dsOnly ? 'block' : 'none';
+    const dsChips = $('ds1214ModelChips');
+    if (dsChips) dsChips.style.display = dsOnly ? 'flex' : 'none';
+    const presetChips = $('presetModelChips');
+    if (presetChips) presetChips.style.display = dsOnly ? 'none' : 'flex';
+    const step2Hint = $('step2ProtocolHint');
+    if (step2Hint) {
+      step2Hint.innerHTML = dsOnly
+        ? '已开启<b>仅 DS 1214 模式 (实验性)</b>：选 <b>OpenAI Responses</b> 请用 <code>deepseek-v4.1-flash</code>（峰谷半价），选 <b>Chat Completions</b> 请用 <code>deepseek-flash</code>（全天 1×），填入下方本地端点后点击右侧<b>「获取列表」</b>并保存：'
+        : '接口格式<b>建议优先选择 Chat Completions</b>（上游各模型对 Chat 协议的支持与前缀缓存命中更完善；网关仍兼容 OpenAI Responses 透明桥接），填入下方本地端点后点击右侧<b>「获取列表」</b>，从左侧发现列表勾选模型并点击<b>「保存服务」</b>：';
+    }
+    const step3Hint = $('step3ModelHint');
+    if (step3Hint) {
+      step3Hint.innerHTML = dsOnly
+        ? '当前处于 <b>仅 DS 1214 模式 (实验性)</b>：<code>deepseek-v4.1-flash</code> 仅放行 <code>POST /v1/responses</code>（峰谷半价），<code>deepseek-flash</code> 仅放行 <code>POST /v1/chat/completions</code>（全天 1×）；如需使用其它模型请先关闭上方实验性开关并保存。'
+        : '前 3 个为当前全天 1× 主力模型；<code>deepseek-v4.1-flash</code> 具备分时峰谷计价（谷时更省算力）。点击下方按钮可查看全部模型的实时峰谷状态与高倍率渠道加成。';
+    }
+
+    const singleBox = $('singleEndpointBox');
+    const multiBox = $('multiEndpointBox');
+    if (singleBox) singleBox.style.display = multi ? 'none' : 'block';
+    if (multiBox) multiBox.style.display = multi ? 'block' : 'none';
+    if (!multi) return;
+
+    const headerEl = $('multiEndpointHeader');
+    if (headerEl) {
+      headerEl.textContent = '多端点并发模式：主端口 :' + basePort + ' 已关闭，以下按账号顺序固定映射（严格锁定账号、不切号、独立限流）：';
+    }
+    const listEl = $('multiEndpointList');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    if (apiPoolState.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'hint';
+      empty.textContent = '暂无账号槽位：请在第 2 步添加后端 API Key，将自动固定映射为 :' + (basePort + 1) + '、:' + (basePort + 2) + ' …';
+      listEl.appendChild(empty);
+      return;
+    }
+    const liveBySlot = new Map((Array.isArray(cachedLiveEndpoints) ? cachedLiveEndpoints : []).map((x) => [x.slotIndex, x]));
+    apiPoolState.forEach((item, index) => {
+      const slotNum = index + 1;
+      const mappedPort = basePort + slotNum;
+      const epUrl = 'http://127.0.0.1:' + mappedPort + '/v1';
+      const live = liveBySlot.get(index);
+      const isLiveMatch = Boolean(live && live.mode === 'multi' && live.listening && live.port === mappedPort && live.id === item.id);
+      const disabled = item.enabled === false;
+      const hasKey = Boolean(item.hasKey || (item.pendingApiKey && item.pendingApiKey.trim()));
+
+      const row = document.createElement('div');
+      row.className = 'multi-ep-row' + (disabled ? ' disabled' : '');
+
+      const left = document.createElement('div');
+      left.className = 'multi-ep-left';
+      const slotBadge = document.createElement('span');
+      slotBadge.className = 'api-rank slot-port';
+      slotBadge.textContent = '#' + slotNum + ' :' + mappedPort;
+      left.appendChild(slotBadge);
+
+      const nameSpan = document.createElement('span');
+      nameSpan.style.color = '#e4e4e7';
+      nameSpan.textContent = (item.label || '').trim() || ('账号 #' + slotNum);
+      left.appendChild(nameSpan);
+
+      const urlSpan = document.createElement('span');
+      urlSpan.className = 'multi-ep-url';
+      urlSpan.textContent = mappedPort <= 65535 ? epUrl : '端口超出 65535';
+      left.appendChild(urlSpan);
+
+      const stSpan = document.createElement('span');
+      stSpan.className = 'badge ' + (isLiveMatch ? 'ok' : (disabled || !hasKey ? 'warn' : 'info'));
+      stSpan.style.fontSize = '10px';
+      stSpan.style.padding = '1px 6px';
+      stSpan.textContent = isLiveMatch
+        ? '监听中'
+        : (disabled ? '已停用' : (!hasKey ? '缺 Key' : (live && live.error ? live.error : '保存后生效')));
+      left.appendChild(stSpan);
+      row.appendChild(left);
+
+      const ops = document.createElement('div');
+      ops.className = 'multi-ep-ops';
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'ghost';
+      copyBtn.style.padding = '2px 7px';
+      copyBtn.style.fontSize = '11px';
+      copyBtn.textContent = '复制端点';
+      copyBtn.disabled = mappedPort > 65535;
+      copyBtn.addEventListener('click', () => copyTextReliable(epUrl, copyBtn, '账号 #' + slotNum + ' 端点'));
+      ops.appendChild(copyBtn);
+
+      const guideBtn = document.createElement('button');
+      guideBtn.type = 'button';
+      guideBtn.className = 'ghost';
+      guideBtn.style.padding = '2px 7px';
+      guideBtn.style.fontSize = '11px';
+      guideBtn.textContent = '复制说明';
+      guideBtn.disabled = mappedPort > 65535;
+      guideBtn.addEventListener('click', async () => {
+        try {
+          const res = await call('clipboard:provider-config', { port: mappedPort });
+          if (res && res.ok) {
+            flashButtonCopied(guideBtn);
+            show('已复制账号 #' + slotNum + ' 兼容服务说明（' + epUrl + '）', 'ok');
+            return;
+          }
+          await copyTextReliable((res && res.text) || epUrl, guideBtn, '兼容服务说明');
+        } catch {
+          await copyTextReliable(epUrl, guideBtn, 'API 端点');
+        }
+      });
+      ops.appendChild(guideBtn);
+      row.appendChild(ops);
+      listEl.appendChild(row);
+    });
+  }
   function bindModelCopyButtons(container) {
     if (!container) return;
     container.querySelectorAll('.copy-model-btn').forEach((btn) => {
@@ -1754,7 +2040,20 @@
         bridgeLine.style.display = 'none';
       }
     }
-
+    const dsLine = $('diagDs1214Line');
+    if (dsLine) {
+      const ds = snap.ds1214 || {};
+      if (snap.ds1214Only || (ds.forwarded || 0) > 0 || (ds.blocked || 0) > 0) {
+        const lastErr = ds.lastBlocked ? (' · 最近拦截：' + (ds.lastBlocked.code || ds.lastBlocked.reason || '')) : '';
+        dsLine.textContent = '仅 DS 1214 模式 (实验性)'
+          + (snap.ds1214Only ? ' [已开启]' : ' [已关闭]')
+          + ' · 直透传放行 ' + (ds.forwarded || 0)
+          + ' · 本地拦截 ' + (ds.blocked || 0) + lastErr;
+        dsLine.style.display = 'block';
+      } else {
+        dsLine.style.display = 'none';
+      }
+    }
     const nicText = snap.vpnInterface
       ? ('检测到官方 Sangfor 网卡：' + snap.vpnInterface.name + ' (' + snap.vpnInterface.address + ')')
       : '未检测到官方 EasyConnect 网卡（直连不可用时自动走专属 zju-connect 隧道）';
@@ -1857,7 +2156,11 @@
         if (id === 'tunnelEnabled') { el.value = view.tunnelEnabled ? 'true' : 'false'; continue; }
         if (id === 'directFirst') { el.value = view.directFirst !== false ? 'true' : 'false'; continue; }
         if (id === 'quotaStrategy') { el.value = view.quotaStrategy === 'priority' ? 'priority' : 'daily_first'; continue; }
+        if (id === 'endpointMode') { el.value = view.endpointMode === 'multi' ? 'multi' : 'single'; continue; }
         el.value = view[id] === undefined || view[id] === null ? '' : view[id];
+      }
+      if ($('ds1214Only')) {
+        $('ds1214Only').checked = Boolean(view.ds1214Only);
       }
       if ($('rpmOverflowEnabled')) {
         $('rpmOverflowEnabled').checked = Boolean(view.rpmOverflowEnabled);
@@ -1870,6 +2173,13 @@
       } else if (snap && snap.running === false) {
         cachedQuotaSnap = { running: false };
       }
+      activeLivePort = Number((snap && snap.port) || view.livePort) || 0;
+      activeLivePorts = (snap && Array.isArray(snap.ports))
+        ? snap.ports
+        : (Array.isArray(view.livePorts) ? view.livePorts : (activeLivePort ? [activeLivePort] : []));
+      cachedLiveEndpoints = (snap && Array.isArray(snap.endpoints))
+        ? snap.endpoints
+        : (Array.isArray(view.endpoints) ? view.endpoints : []);
       apiPoolState = Array.isArray(view.apiKeys)
         ? view.apiKeys.map((item) => ({
           id: item.id,
@@ -1882,9 +2192,7 @@
         : [];
       apiPoolDirty = false;
       renderApiPool();
-      activeLivePort = Number((snap && snap.port) || view.livePort) || 0;
       updateEndpointPreview();
-
       rawConfigFilePath = view.file || '';
       $('file').textContent = view.file + (view.exists ? '' : '（尚未创建，首次保存后生成）');
       $('passwordHint').textContent = view.hasPassword ? '✓ 已保存密码（留空则保持不变）' : '尚未设置（离校自动切 VPN 时需要）';
@@ -1923,6 +2231,9 @@
       if (el.value === '') continue;
       payload[id] = el.value;
     }
+    if ($('ds1214Only')) {
+      payload.ds1214Only = Boolean($('ds1214Only').checked);
+    }
     if ($('rpmOverflowEnabled')) {
       payload.rpmOverflowEnabled = Boolean($('rpmOverflowEnabled').checked);
     }
@@ -1949,12 +2260,25 @@
         return;
       }
       if (result.port) activeLivePort = Number(result.port) || activeLivePort;
+      if (Array.isArray(result.ports)) activeLivePorts = result.ports;
+      if (Array.isArray(result.endpoints)) cachedLiveEndpoints = result.endpoints;
       const lines = ['✓ 已保存到 ' + result.file];
       if (result.changed && result.changed.length) lines.push('更新字段：' + result.changed.join(', '));
-      if (result.port) {
-        lines.push(result.hotReloaded
-          ? ('配置已热生效（保持当前网关与隧道连接）：http://127.0.0.1:' + result.port + '/v1')
-          : ('守护网关已就绪：http://127.0.0.1:' + result.port + '/v1'));
+      if (result.mode === 'multi') {
+        const portListText = (Array.isArray(result.ports) && result.ports.length > 0)
+          ? result.ports.map((p) => 'http://127.0.0.1:' + p + '/v1').join(' · ')
+          : '当前无活跃监听端口（请启用至少 1 个带 API Key 的账号）';
+        lines.push(result.listenersReconciled
+          ? ('多端点监听已热协调（主端口已关闭，保持隧道与额度缓存）：' + portListText)
+          : (result.hotReloaded
+            ? ('配置已热生效（保持多端点监听与隧道连接）：' + portListText)
+            : ('多端点守护网关已就绪：' + portListText)));
+      } else if (result.port) {
+        lines.push(result.listenersReconciled
+          ? ('端点监听已热协调为单端点（保持隧道与额度缓存）：http://127.0.0.1:' + result.port + '/v1')
+          : (result.hotReloaded
+            ? ('配置已热生效（保持当前网关与隧道连接）：http://127.0.0.1:' + result.port + '/v1')
+            : ('守护网关已就绪：http://127.0.0.1:' + result.port + '/v1')));
       }
       if (result.restartError) lines.push('网关重启异常：' + result.restartError);
       show(lines.join('\n'), result.restartError ? 'err' : 'ok');
@@ -1984,6 +2308,8 @@
       if (cachedConfigView) updateAuthCard(cachedConfigView, snap);
       if (!snap || snap.running !== true) { show('守护网关当前未运行', 'err'); return; }
       activeLivePort = Number(snap.port) || activeLivePort;
+      if (Array.isArray(snap.ports)) activeLivePorts = snap.ports;
+      if (Array.isArray(snap.endpoints)) cachedLiveEndpoints = snap.endpoints;
       updateEndpointPreview();
       const t = snap.tunnel || {};
       const rl = snap.rateLimit || {};
@@ -1995,8 +2321,16 @@
       const quotaLine = qs && qs.knownKeys > 0
         ? ('算力余量：总 ' + formatPoints(qs.totalRemainingPoints) + '（周期 ' + formatPoints(qs.dailyRemainingPoints) + '/' + formatPoints(qs.dailyMaxPoints) + ' · 临时 ' + formatPoints(qs.walletBalancePoints) + '）')
         : '';
+      const endpointLine = snap.endpointMode === 'multi'
+        ? ('多端点监听（主端口 :' + (snap.configuredPort || 41900) + ' 已关闭）：' + ((snap.ports && snap.ports.length) ? snap.ports.map((p) => '127.0.0.1:' + p).join(', ') : '无活跃端口') + ' · 限流 ' + rpmSummary)
+        : ('守护网关监听：http://127.0.0.1:' + snap.port + '/v1 · 限流 ' + rpmSummary);
+      const ds = snap.ds1214 || {};
+      const dsLine = snap.ds1214Only
+        ? ('仅 DS 1214 模式 (实验性)：已开启（deepseek-v4.1-flash×Responses + deepseek-flash×Chat · 放行 ' + (ds.forwarded || 0) + ' / 拦截 ' + (ds.blocked || 0) + '）')
+        : '';
       show([
-        '守护网关监听：http://127.0.0.1:' + snap.port + '/v1 · 限流 ' + rpmSummary,
+        endpointLine,
+        dsLine,
         quotaLine,
         '私有隧道：' + (t.state || '未知') + (t.pid ? ' (PID ' + t.pid + ')' : '') + (t.external ? ' [复用外部实例]' : ''),
         '最近路由：' + (snap.lastRoute || '尚未发起请求'),
@@ -2214,28 +2548,57 @@
   $('refreshRuntimeBtn').addEventListener('click', refreshEngine);
   $('gatewayPort').addEventListener('input', () => {
     activeLivePort = 0;
+    updateApiPoolRanks();
     updateEndpointPreview();
   });
+  if ($('endpointMode')) {
+    $('endpointMode').addEventListener('change', () => {
+      renderApiPool();
+      updateEndpointPreview();
+      show(
+        isMultiEndpointMode()
+          ? '已预览「多端点并发模式」：主端口将关闭，按账号顺序固定映射到 :' + (currentBaseGatewayPort() + 1) + '+（严格锁定账号），点击保存后热协调监听生效。'
+          : '已预览「单端点轮询模式」：仅监听主端口 :' + currentBaseGatewayPort() + '，点击保存后热协调监听生效。',
+        'ok'
+      );
+    });
+  }
+  if ($('ds1214Only')) {
+    $('ds1214Only').addEventListener('change', () => {
+      updateEndpointPreview();
+      show(
+        isDs1214OnlyEnabled()
+          ? '已预览开启「仅 DS 1214 模式 (实验性)」：全部活跃端点将锁定 deepseek-v4.1-flash×Responses 与 deepseek-flash×Chat，点击保存后热生效。'
+          : '已预览关闭「仅 DS 1214 模式 (实验性)」，点击保存后恢复常规多模型路由。',
+      );
+    });
+  }
 
   $('copyEndpointBtn').addEventListener('click', () => {
     copyTextReliable(currentEndpointUrl(), $('copyEndpointBtn'), 'API 端点');
   });
 
-  $('copyProviderGuideBtn').addEventListener('click', async () => {
-    const btn = $('copyProviderGuideBtn');
+  async function copyFullProviderGuide(btn) {
     try {
-      const portVal = activeLivePort || Number($('gatewayPort').value) || 41900;
-      const res = await call('clipboard:provider-config', { port: portVal });
+      const payload = isMultiEndpointMode()
+        ? {}
+        : { port: activeLivePort || Number($('gatewayPort').value) || 41900 };
+      const res = await call('clipboard:provider-config', payload);
       if (res && res.ok) {
         flashButtonCopied(btn);
-        show('已复制完整兼容服务配置说明（' + currentEndpointUrl() + '）', 'ok');
+        show('已复制完整兼容服务配置说明' + (isMultiEndpointMode() ? '（多端点全部槽位）' : ('（' + currentEndpointUrl() + '）')), 'ok');
         return;
       }
       await copyTextReliable((res && res.text) || currentEndpointUrl(), btn, '兼容服务说明');
     } catch {
       await copyTextReliable(currentEndpointUrl(), btn, 'API 端点');
     }
-  });
+  }
+
+  $('copyProviderGuideBtn').addEventListener('click', () => copyFullProviderGuide($('copyProviderGuideBtn')));
+  if ($('copyMultiGuideBtn')) {
+    $('copyMultiGuideBtn').addEventListener('click', () => copyFullProviderGuide($('copyMultiGuideBtn')));
+  }
 
   $('copy').addEventListener('click', () => {
     const target = rawConfigFilePath || ($('file').textContent || '').replace(/（.*$/, '');
@@ -2296,6 +2659,7 @@
   });
 
   bindModelCopyButtons($('presetModelChips'));
+  bindModelCopyButtons($('ds1214ModelChips'));
 
   async function init() {
     await Promise.allSettled([load(false), refreshEngine()]);
