@@ -1484,7 +1484,7 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.10.0');
+    assert.strictEqual(mf.version, '1.10.1');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
     assert.strictEqual(mf.contributes.views[0].scope, 'global');
@@ -2781,7 +2781,7 @@ async function main() {
         { id: 'c1', label: '主号', apiKey: 'sk-card-primary-aaaa', enabled: true, priority: 1 },
         { id: 'c2', label: '备号', apiKey: 'sk-card-backup-bbbb', enabled: true, priority: 2 },
       ],
-      gateway: { host: '127.0.0.1', port: 0 },
+      gatewayPort: 41941,
       tunnel: { enabled: false, directFirst: true },
       quota: { enabled: true, strategy: 'daily_first', overflowOnRpm: false, cacheMs: 60_000, timeoutMs: 2_000 },
     }), 'utf8');
@@ -3038,7 +3038,7 @@ async function main() {
         { id: 'a1', label: '晚重置号', apiKey: 'sk-card-auto-1111', enabled: true, priority: 1 },
         { id: 'a2', label: '早重置号', apiKey: 'sk-card-auto-2222', enabled: true, priority: 2 },
       ],
-      gateway: { host: '127.0.0.1', port: 0 },
+      gatewayPort: 41942,
       tunnel: { enabled: false, directFirst: true },
       quota: { enabled: true, strategy: 'daily_first', autoPriorityByReset: true, overflowOnRpm: false, cacheMs: 60_000, timeoutMs: 2_000 },
     }), 'utf8');
@@ -4127,6 +4127,263 @@ async function main() {
       await plugin.onUnload();
       globalThis.pi = prevPi;
       fakeUp.close();
+    }
+  });
+
+  await suite('隧道防卡死与多端互踢加固: TLS握手超时、响应头死隧道巡检、SHUTDOWN实时降级与并发单飞重建', async () => {
+    const { TunnelManager, classifyTunnelLogLine } = require(path.join(root, 'lib/tunnel.js'));
+
+    // 1) 配置默认值校验：独立 connectTimeoutMs / freeSocketTimeoutMs / stallCheckMs
+    const defCfg = baseConfig();
+    assert.strictEqual(defCfg.tunnel.connectTimeoutMs, 8000, '默认隧道建连+TLS握手超时应收紧为 8000ms');
+    assert.strictEqual(defCfg.tunnel.freeSocketTimeoutMs, 12000, '默认隧道空闲连接池驱逐应收紧为 12000ms');
+    assert.strictEqual(defCfg.tunnel.stallCheckMs, 5000, '默认等待响应头死隧道巡检间隔应为 5000ms');
+
+    // 2) ConnectTunnelAgent TLS 握手超时（代理返回 200 CONNECT 后静默黑洞，绝不再无限死等）
+    const blackholeProxy = net.createServer((sock) => {
+      sock.on('error', () => {});
+      let acc = '';
+      let replied = false;
+      sock.on('data', (chunk) => {
+        if (replied) return;
+        acc += chunk.toString('latin1');
+        if (acc.includes('\r\n\r\n')) {
+          replied = true;
+          sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          // 故意不回任何 TLS ServerHello，模拟半死 VPN 隧道黑洞
+        }
+      });
+    });
+    await new Promise((r) => blackholeProxy.listen(0, '127.0.0.1', r));
+    const bhPort = blackholeProxy.address().port;
+    const bhAgent = transport.createTunnelAgent({
+      proxy: { host: '127.0.0.1', port: bhPort },
+      connectTimeoutMs: 550,
+      freeSocketTimeoutMs: 1000,
+    });
+    try {
+      const t0 = Date.now();
+      let caught = null;
+      try {
+        await transport.sendUpstream({
+          url: 'https://token.nuaa.edu.cn/v1/models',
+          method: 'GET',
+          agent: bhAgent,
+          timeoutMs: 15000,
+        });
+      } catch (err) {
+        caught = err;
+      }
+      const elapsed = Date.now() - t0;
+      assert.ok(caught, 'TLS 握手黑洞必须超时失败');
+      assert.strictEqual(caught.code, 'ETUNNELTIMEOUT', `应返回 ETUNNELTIMEOUT，实际 ${caught.code}: ${caught.message}`);
+      assert.strictEqual(caught.phase, 'TLS handshake', '应精确定位在 TLS handshake 阶段');
+      assert.ok(elapsed < 3000, `应在 ~550ms 内快速失败而非干等，实际 ${elapsed}ms`);
+    } finally {
+      bhAgent.destroy();
+      blackholeProxy.close();
+    }
+
+    // 3) sendUpstream stallCheck: 慢上游+隧道健康不误杀；隧道失活立刻以 ETUNNELSTALL 中断
+    const slowServer = http.createServer((req, res) => {
+      const delay = req.url.includes('hang') ? 10000 : 280;
+      const timer = setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('{"ok":true}');
+        }
+      }, delay);
+      timer.unref?.();
+      req.on('close', () => clearTimeout(timer));
+    });
+    await new Promise((r) => slowServer.listen(0, '127.0.0.1', r));
+    const slowPort = slowServer.address().port;
+    try {
+      let healthyChecks = 0;
+      const okRes = await transport.sendUpstream({
+        url: `http://127.0.0.1:${slowPort}/slow-ok`,
+        method: 'GET',
+        timeoutMs: 5000,
+        stallCheck: {
+          intervalMs: 100,
+          check: async () => { healthyChecks += 1; return true; },
+        },
+      });
+      assert.strictEqual(okRes.res.statusCode, 200, '隧道健康时慢上游不得被 stallCheck 误杀');
+      assert.ok(healthyChecks >= 1, '等待期间应执行了隧道巡检');
+      okRes.res.resume();
+
+      let stallChecks = 0;
+      let stallErr = null;
+      const t1 = Date.now();
+      try {
+        await transport.sendUpstream({
+          url: `http://127.0.0.1:${slowPort}/hang`,
+          method: 'GET',
+          timeoutMs: 15000,
+          stallCheck: {
+            intervalMs: 100,
+            check: async () => { stallChecks += 1; return stallChecks < 2; },
+          },
+        });
+      } catch (err) {
+        stallErr = err;
+      }
+      const stallElapsed = Date.now() - t1;
+      assert.ok(stallErr, '隧道巡检返回不健康时应立即中断卡死请求');
+      assert.strictEqual(stallErr.code, 'ETUNNELSTALL');
+      assert.ok(stallElapsed < 2000, `应在 ~200ms 巡检后立即中断，实际 ${stallElapsed}ms`);
+    } finally {
+      slowServer.close();
+    }
+
+    // 4) TunnelManager 实时检测多端互踢 SHUTDOWN / KeepAlive 失败并在 ensureReady 时主动重建
+    assert.strictEqual(classifyTunnelLogLine('2026/12/18 04:55:59 KeepAlive using UDP: OK'), 'keepalive_ok');
+    assert.strictEqual(classifyTunnelLogLine('ERRO server returned SHUTDOWN (cmd 0x08)'), 'multi_login_kick');
+    assert.strictEqual(classifyTunnelLogLine('WARN KeepAlive using UDP: timeout'), 'keepalive_failed');
+
+    const EventEmitter = require('node:events');
+    const fakeExeDir = tempDir('tun-kick');
+    const fakeExe = path.join(fakeExeDir, 'zju-connect.exe');
+    fs.writeFileSync(fakeExe, 'stub');
+    const spawnedChildren = [];
+    let nowClock = 1_700_000_000_000;
+    const tm = new TunnelManager({
+      packageRoot: fakeExeDir,
+      getConfig: () => baseConfig({
+        studentId: 'S001',
+        password: 'P001',
+        tunnel: { ...baseConfig().tunnel, enabled: true, exePath: fakeExe, httpBind: '127.0.0.1:11987', socksBind: '127.0.0.1:11986' },
+      }),
+      log: () => {},
+      deps: {
+        now: () => nowClock,
+        kickBackoffMs: 0,
+        waitForPort: async () => spawnedChildren.length > 0 && !spawnedChildren[spawnedChildren.length - 1].killed,
+        waitForPortClosed: async () => true,
+        connectProbe: async () => true,
+        spawn: (cmd, args = []) => {
+          if (String(cmd).toLowerCase().includes('taskkill')) {
+            const pidIdx = Array.isArray(args) ? args.indexOf('/PID') : -1;
+            const targetPid = pidIdx >= 0 ? Number(args[pidIdx + 1]) : NaN;
+            const victim = spawnedChildren.find((c) => c.pid === targetPid && !c.killed);
+            if (victim) victim.kill();
+            const k = new EventEmitter();
+            setImmediate(() => k.emit('exit', 0));
+            return k;
+          }
+          const child = new EventEmitter();
+          child.pid = 7000 + spawnedChildren.length;
+          child.stdout = new EventEmitter();
+          child.stderr = new EventEmitter();
+          child.killed = false;
+          child.exitCode = null;
+          child.kill = () => { child.killed = true; child.exitCode = 0; child.emit('exit', 0, null); };
+          spawnedChildren.push(child);
+          return child;
+        },
+      },
+    });
+    const started1 = await tm.ensureReady('initial');
+    assert.strictEqual(started1, true);
+    assert.strictEqual(tm.isHealthy(), true);
+    spawnedChildren[0].stderr.emit('data', '2026/12/18 05:00:00 KeepAlive using UDP: OK\n');
+    assert.strictEqual(tm.status().lastKeepAliveOkAt, nowClock);
+
+    // 模拟同一学号多端登录触发服务端 SHUTDOWN（进程还没退出，端口仍可能假活）
+    nowClock += 5000;
+    spawnedChildren[0].stderr.emit('data', '2026/12/18 05:00:05 ERRO server returned SHUTDOWN (cmd 0x08)\n');
+    assert.strictEqual(tm.isHealthy(), false, '收到 SHUTDOWN 后即使进程未退也必须立刻标记不健康');
+    assert.strictEqual(tm.ready(), false, 'degraded 状态下 ready() 应返回 false');
+    const kickedStat = tm.status();
+    assert.strictEqual(kickedStat.degraded, true);
+    assert.strictEqual(kickedStat.degradedReason, 'multi_login_kick');
+    assert.strictEqual(kickedStat.kickCount, 1);
+    assert.match(kickedStat.hint, /SHUTDOWN|互踢/);
+
+    // 下次 ensureReady 必须主动重建而不是继续复用假活会话
+    const started2 = await tm.ensureReady('after-kick');
+    assert.strictEqual(started2, true);
+    assert.strictEqual(spawnedChildren.length, 2, 'degraded 后应重启拉起第 2 个 zju-connect 实例');
+    assert.strictEqual(tm.isHealthy(), true);
+    await tm.stop('idle');
+    assert.strictEqual(tm.status().idleStops, 1, '正常闲置关闭应单独计入 idleStops');
+
+    // 5) 网关两级自愈: 端口假活 + ETUNNELTIMEOUT 强制重启，且 3 并发请求共享单飞恢复锁只重启 1 次
+    const aliveProxy = net.createServer((s) => s.on('error', () => {}));
+    await new Promise((r) => aliveProxy.listen(0, '127.0.0.1', r));
+    const proxyBind = `127.0.0.1:${aliveProxy.address().port}`;
+    const goodUp = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: 'recovered-ok', choices: [{ message: { content: 'ok' } }] }));
+    });
+    await new Promise((r) => goodUp.listen(0, '127.0.0.1', r));
+    const upPort = goodUp.address().port;
+
+    const origSend = transport.sendUpstream;
+    let stopCalls = 0;
+    let restartEnsureCalls = 0;
+    let stopped = false;
+    let degraded = false;
+    let restartDone = false;
+    const fakeTunnel = {
+      external: false,
+      ready: () => true,
+      isHealthy: () => !degraded || restartDone,
+      touch: () => {},
+      invalidate: () => {},
+      markDegraded: () => { degraded = true; },
+      stop: async () => {
+        stopCalls += 1;
+        await new Promise((r) => setTimeout(r, 60));
+        stopped = true;
+        return true;
+      },
+      ensureReady: async () => {
+        if (stopped && !restartDone) {
+          restartEnsureCalls += 1;
+          await new Promise((r) => setTimeout(r, 60));
+          restartDone = true;
+          degraded = false;
+        }
+        return true;
+      },
+      status: () => ({ state: 'ready', pid: 8888, httpBind: proxyBind, lastError: '', hint: '', degraded: degraded && !restartDone }),
+    };
+
+    transport.sendUpstream = async (opts) => {
+      if (!restartDone && !opts.url.endsWith('/models')) {
+        throw Object.assign(new Error('tunnel TLS handshake timed out'), { code: 'ETUNNELTIMEOUT', phase: 'TLS handshake' });
+      }
+      return origSend(opts);
+    };
+
+    const gw = createGateway({
+      getConfig: () => baseConfig({
+        baseUrl: `http://127.0.0.1:${upPort}/v1`,
+        tunnel: { ...baseConfig().tunnel, enabled: true, directFirst: false, httpBind: proxyBind, connectTimeoutMs: 2000, stallCheckMs: 500 },
+      }),
+      tunnel: fakeTunnel,
+      log: () => {},
+    });
+    const gPort = await gw.listen([0]);
+    try {
+      const [r1, r2, r3] = await Promise.all([
+        request(gPort, { path: '/v1/chat/completions', body: { model: 'm', messages: [] } }),
+        request(gPort, { path: '/v1/chat/completions', body: { model: 'm', messages: [] } }),
+        request(gPort, { path: '/v1/chat/completions', body: { model: 'm', messages: [] } }),
+      ]);
+      assert.strictEqual(r1.status, 200);
+      assert.strictEqual(r2.status, 200);
+      assert.strictEqual(r3.status, 200);
+      assert.strictEqual(stopCalls, 1, `3 个并发请求同时撞上死隧道时应共享单飞锁仅 stop 1 次，实际 ${stopCalls}`);
+      assert.strictEqual(restartEnsureCalls, 1, `3 个并发请求共享单飞锁仅重建拉起 1 次，实际 ${restartEnsureCalls}`);
+      assert.strictEqual(gw.stats.tunnelRecoveries, 1, '单飞重建应记 1 次 tunnelRecoveries');
+    } finally {
+      transport.sendUpstream = origSend;
+      gw.close();
+      aliveProxy.close();
+      goodUp.close();
     }
   });
 

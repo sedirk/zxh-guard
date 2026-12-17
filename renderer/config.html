@@ -1959,15 +1959,15 @@
             : '尚未安装';
 
       const tunnelDesc = t.state === 'ready'
-        ? ('运行中' + (t.pid ? ' PID ' + t.pid : '') + (t.external ? ' · 复用外部实例' : ''))
+        ? ((t.degraded ? '会话已失活（待重建）' : '运行中') + (t.pid ? ' PID ' + t.pid : '') + (t.external ? ' · 复用外部实例' : ''))
         : t.state === 'starting'
           ? '正在握手建立隧道…'
           : '按需待命（校外请求时自动拉起）';
 
       if (st.ready) {
-        badge.className = 'badge ok';
+        badge.className = t.degraded ? 'badge warn' : 'badge ok';
         badge.textContent = t.state === 'ready'
-          ? ('隧道运行中' + (t.pid ? ' (PID ' + t.pid + ')' : ''))
+          ? ((t.degraded ? '隧道待重建' : '隧道运行中') + (t.pid ? ' (PID ' + t.pid + ')' : ''))
           : ('已就绪 ' + st.version);
         summary.innerHTML = '<span style="color:#6bd48a;">●</span> <b>zju-connect ' + st.version + ' 已就绪</b>（' + formatBytes(st.bytes) + ' · SHA-256 校验通过 · ' + tunnelDesc + '）';
         installBtn.textContent = '重新下载/修复官方引擎 ' + st.version;
@@ -2117,10 +2117,17 @@
     const nicText = snap.vpnInterface
       ? ('检测到官方 Sangfor 网卡：' + snap.vpnInterface.name + ' (' + snap.vpnInterface.address + ')')
       : '未检测到官方 EasyConnect 网卡（直连不可用时自动走专属 zju-connect 隧道）';
-    const errText = snap.tunnel && (snap.tunnel.hint || snap.tunnel.lastError)
-      ? (' · 隧道诊断：' + (snap.tunnel.hint || snap.tunnel.lastError))
+    const tStat = snap.tunnel || {};
+    const tunnelMeta = (tStat.kickCount > 0 || tStat.abnormalExits > 0 || tStat.degraded)
+      ? (' · 隧道统计：启动 ' + (tStat.startAttempts || 0)
+        + ' 次（闲置停 ' + (tStat.idleStops || 0)
+        + ' / 异常退 ' + (tStat.abnormalExits || 0)
+        + ' / 互踢 ' + (tStat.kickCount || 0) + '）')
+      : '';
+    const errText = tStat && (tStat.hint || tStat.lastError)
+      ? (' · 隧道诊断：' + (tStat.hint || tStat.lastError))
       : (snap.lastError ? (' · 最近异常：' + String(snap.lastError).slice(0, 120)) : '');
-    $('diagNicLine').textContent = nicText + errText;
+    $('diagNicLine').textContent = nicText + tunnelMeta + errText;
 
     const listEl = $('recentReqList');
     const items = Array.isArray(snap.recentRequests) ? snap.recentRequests.slice().reverse() : [];

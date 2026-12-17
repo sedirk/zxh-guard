@@ -34,6 +34,9 @@
     "bindInterface": "",
     "proxyDomains": [],
     "startTimeoutMs": 25000,
+    "connectTimeoutMs": 8000,
+    "freeSocketTimeoutMs": 12000,
+    "stallCheckMs": 5000,
     "idleTimeoutMs": 1200000,
     "extraArgs": []
   },

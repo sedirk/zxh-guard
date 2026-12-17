@@ -1,5 +1,14 @@
 # 变更记录
 
+## 1.10.1
+
+- **私有隧道防卡死与 VPN 多端互踢加固（`lib/config.js` + `config.example.json` + `lib/transport.js` + `lib/tunnel.js` + `lib/gateway.js` + `renderer/config.html`）**：
+  - **收紧隧道建连/TLS 握手与空闲连接超时**：新增独立配置项 `tunnel.connectTimeoutMs`（默认 `8000` ms，覆盖 TCP 建连、HTTP `CONNECT` 与 `tls.connect` 握手全阶段，超时抛出 `ETUNNELTIMEOUT`）、`tunnel.freeSocketTimeoutMs`（默认 `12000` ms，缩短空闲连接池存活以防半死连接复用）与 `tunnel.stallCheckMs`（默认 `5000` ms）。
+  - **等待响应头阶段死隧道巡检（不误杀慢推理）**：`sendUpstream` 在等待上游响应头期间按 `stallCheckMs` 巡检隧道健康度，仅当隧道已标记降级/失活时立即中断并抛出 `ETUNNELSTALL`，避免偶发几十秒硬卡顿，同时绝不误杀隧道健康时的正常慢推理请求。
+  - **实时识别 `SHUTDOWN`/多端登录互踢与指标拆分**：`TunnelManager` 实时解析 `zju-connect` 日志中的 `SHUTDOWN` / 多端互踢 / `KeepAlive` 连续失败与 `panic`，立即标记降级（`isHealthy() === false`）并在下次请求前主动重启假活进程，同时加入 5 分钟高频互踢温和退避；将重启计数细分为 `startAttempts`（启动）、`idleStops`（正常闲置停机）、`abnormalExits`（异常退出）与 `kickCount`（疑似多端互踢）。
+  - **两级自愈 + 并发单飞重建锁**：`gateway` 在 `recoverTunnelRoute()` 中引入单飞锁 `tunnelRecoverInflight`；Level 1 在端口存活且隧道健康时仅驱逐旧连接池快速重试，Level 2 在握手/首字节卡死、端口失效或隧道已降级时共享单飞锁强杀重建一次，并发模式下多路请求同时撞死隧道也不触发重连风暴。
+  - **面板诊断与状态可视化**：配置面板新增降级态徽章（`会话已失活（待重建）` / `隧道待重建`），诊断栏细分展示 `启动 / 闲置停 / 异常退 / 互踢` 统计，便于第一时间识别多端 VPN 互踢。
+
 ## 1.10.0
 
 - **「顺序」与「并发」双独立端点开关热切换（`lib/config.js` + `lib/config-admin.js` + `lib/gateway.js` + `main.js` + `renderer/config.html`）**：
