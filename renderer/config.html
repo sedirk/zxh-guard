@@ -933,9 +933,20 @@
         <span class="hint">默认每个 Key 独立 28 RPM 滑动窗口排队（多账号并行不互相阻塞）</span>
       </div>
       <div class="field wide">
-        <label for="outboundKeywords">出站防拦截脱敏词表（逗号分隔，自动绕过校园网网关丢包 504）</label>
+        <label for="outboundKeywords">出站防拦截脱敏词表（逗号分隔，自动绕过校园网网关丢包 / WAF 拦截）</label>
         <input id="outboundKeywords" type="text" placeholder="phpmyadmin, adminer">
         <span class="hint">仅在发往上游前插入零宽连接符打断特征并在回包时自动剥离还原，不改写本地会话历史文件</span>
+      </div>
+      <div class="field wide">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+          <input id="wafAutoLearn" type="checkbox" style="width:auto;margin:0">
+          <span>校内 WAF 自动识别与轻量自学习（推荐开启）</span>
+        </label>
+        <span class="hint">仅当请求实际命中校内 WAF 拦截页时，用无效鉴权探针（0 Token 消耗）二分定位触发词并透明打散重发，同时记忆到本机规则库。</span>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap">
+          <span class="hint" id="wafLearnedSummary">已自动学习 0 条规则</span>
+          <button id="clearWafRulesBtn" type="button" class="ghost" style="padding:2px 8px;font-size:11px">清空已学规则</button>
+        </div>
       </div>
       <div class="field wide">
         <label for="maxInputTokens">本地超长输入保护上限（Token 下界估算，填 0 关闭）</label>
@@ -2079,6 +2090,16 @@
     $('mEmptyRetry').textContent = String(c.emptyStreamRetries || 0);
     $('mSelfHeal').textContent = String(c.tunnelRecoveries || 0);
     $('mSanitized').textContent = String(c.sanitized || 0);
+    if ($('wafLearnedSummary')) {
+      const san = snap.sanitize || {};
+      const learned = Array.isArray(san.wafLearnedRules) ? san.wafLearnedRules : [];
+      const count = Number(san.wafLearnedCount || learned.length || 0);
+      const preview = learned.slice(0, 5).map((r) => r && r.pattern).filter(Boolean).join('、');
+      const recCount = Number(c.wafAutoRecovered || 0);
+      $('wafLearnedSummary').textContent = '已自动学习 ' + count + ' 条规则'
+        + (recCount > 0 ? (' · 已自愈 ' + recCount + ' 次') : '')
+        + (preview ? ('（最近：' + preview + (count > 5 ? '…' : '') + '）') : '');
+    }
     if ($('mBridged')) $('mBridged').textContent = String(c.responsesBridged || 0);
     if ($('mApiFailover')) $('mApiFailover').textContent = String(c.apiKeyFailovers || 0);
     if ($('mRpmOverflow')) $('mRpmOverflow').textContent = String(c.rpmOverflows || 0);
@@ -2152,6 +2173,8 @@
       if (r.rpmOverflowed) tags.push('[RPM分流]');
       if (r.apiPoolExhausted) tags.push('[全部额度用尽]');
       if (r.outboundRewrites) tags.push('[脱敏×' + r.outboundRewrites + ']');
+      if (r.wafRecovered) tags.push('[WAF自愈]');
+      if (r.wafBlocked) tags.push('[WAF拦截]');
       if (r.circuitWaitedMs) tags.push('[熔断等' + Math.ceil(r.circuitWaitedMs / 1000) + 's]');
       if (r.protocolBridge) tags.push(r.protocolBridge.reason === 'fallback_404' ? '[自动回退→Chat]' : '[桥接→Chat]');
       if (r.localBlocked) tags.push('[超限拦截]');
@@ -2246,6 +2269,9 @@
       if ($('autoPriorityByReset')) {
         $('autoPriorityByReset').checked = Boolean(view.autoPriorityByReset);
       }
+      if ($('wafAutoLearn')) {
+        $('wafAutoLearn').checked = view.wafAutoLearn !== false;
+      }
       if (snap && snap.running && snap.quota) {
         cachedQuotaSnap = { running: true, ...snap.quota };
       } else if (snap && snap.running === false) {
@@ -2323,6 +2349,9 @@
     }
     if ($('autoPriorityByReset')) {
       payload.autoPriorityByReset = Boolean($('autoPriorityByReset').checked);
+    }
+    if ($('wafAutoLearn')) {
+      payload.wafAutoLearn = Boolean($('wafAutoLearn').checked);
     }
     if (apiPoolDirty || apiPoolState.length > 0) {
       payload.apiKeys = apiPoolState.map((item) => {
@@ -2775,6 +2804,22 @@
       show('清理异常：' + ((error && error.message) || error), 'err');
     }
   });
+
+  if ($('clearWafRulesBtn')) {
+    $('clearWafRulesBtn').addEventListener('click', async () => {
+      try {
+        const res = await call('waf:clear');
+        if (res && res.ok) {
+          show('已清空 ' + (res.cleared || 0) + ' 条 WAF 自动学习规则。', 'ok');
+          await load(true);
+        } else {
+          show('清空失败：' + ((res && res.error) || '未知错误'), 'err');
+        }
+      } catch (error) {
+        show('清空异常：' + ((error && error.message) || error), 'err');
+      }
+    });
+  }
 
   bindModelCopyButtons($('presetModelChips'));
   bindModelCopyButtons($('ds1214ModelChips'));

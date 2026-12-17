@@ -57,7 +57,7 @@ function check(name, bytes) {
     || (/^\.env(?:\.|$)/i.test(base) && base !== '.env.example')
     || /^(?:credentials|secrets)/i.test(base)
     || /\.(?:exe|dll|piplug|zip|7z|gz|log|pem|key|p12|pfx|bak|old|tmp|pid)$/i.test(base)
-    || ['.models-upstream.json', 'status.json'].includes(base);
+    || ['.models-upstream.json', 'status.json', 'waf-learned.json'].includes(base);
   if (forbidden && !isThirdParty) failures.push(`${name}: private/generated file is not publishable`);
   if (isThirdParty) {
     const expected = THIRD_PARTY.get(name);

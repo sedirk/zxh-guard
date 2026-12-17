@@ -25,6 +25,7 @@ secrets*
 *~
 .models-upstream.json
 status.json
+waf-learned.json
 MvSDKLog/
 logs/
 *.local.*

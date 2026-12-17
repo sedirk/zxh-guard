@@ -1484,7 +1484,7 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.10.1');
+    assert.strictEqual(mf.version, '1.11.0');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
     assert.strictEqual(mf.contributes.views[0].scope, 'global');
@@ -4384,6 +4384,194 @@ async function main() {
       gw.close();
       aliveProxy.close();
       goodUp.close();
+    }
+  });
+
+  await suite('校内 WAF 精准识别与轻量自学习: 200 HTML / Server:none 502 / 二分定位 / 透明自愈 / 防误报 OFF_CAMPUS', async () => {
+    const wafLearn = require(path.join(root, 'lib/waf-learn.js'));
+    const sanitizeMod = require(path.join(root, 'lib/sanitize.js'));
+    const cfgDefaults = loadConfig({ packageRoot: root, dataPath: tempDir('waf-cfg-def'), logger: () => {} });
+    assert.strictEqual(cfgDefaults.sanitize.wafAutoLearn, true, '默认应开启 wafAutoLearn');
+    assert.strictEqual(cfgDefaults.sanitize.wafMaxLearnedRules, 100, '默认 wafMaxLearnedRules 应为 100');
+
+    // 1) detectWafBlock 分类精度
+    const realWafHtml = '<HTML><HEAD><TITLE>访问禁止</TITLE></HEAD><BODY><p><b>访问禁止</b></p><p id="d">检测到可疑访问，事件编号：202612181480253085   </p></BODY></HTML>';
+    const hit200 = wafLearn.detectWafBlock({
+      status: 200,
+      contentType: 'text/html; charset=utf-8',
+      headers: { server: 'none', 'content-type': 'text/html; charset=utf-8' },
+      bodyText: realWafHtml,
+      routeKind: 'tunnel',
+      sanitizeConfig: cfgDefaults.sanitize,
+    });
+    assert.ok(hit200 && hit200.kind === 'waf-html' && hit200.confidence === 'high');
+    assert.strictEqual(hit200.eventId, '202612181480253085');
+
+    const hitTunnel200 = wafLearn.detectWafBlock({
+      status: 200,
+      contentType: 'text/html',
+      headers: { 'content-type': 'text/html' },
+      bodyText: '<html><body>Blocked by gateway</body></html>',
+      routeKind: 'tunnel',
+      sanitizeConfig: cfgDefaults.sanitize,
+    });
+    assert.ok(hitTunnel200 && hitTunnel200.kind === 'waf-html' && hitTunnel200.reason === 'tunnel-http200-html');
+
+    const hit502 = wafLearn.detectWafBlock({
+      status: 502,
+      contentType: 'text/html',
+      headers: { server: 'none', 'content-type': 'text/html' },
+      bodyText: '<html><head><title>502 Bad Gateway</title></head><body><center>none</center></body></html>',
+      routeKind: 'tunnel',
+      sanitizeConfig: cfgDefaults.sanitize,
+    });
+    assert.ok(hit502 && hit502.kind === 'waf-502' && hit502.confidence === 'suspected');
+
+    const campusAuthHtml = '<html><title>访问禁止</title><body>本系统仅限校内访问，请先登录统一身份认证</body></html>';
+    assert.strictEqual(
+      wafLearn.detectWafBlock({
+        status: 200,
+        contentType: 'text/html',
+        headers: { 'content-type': 'text/html' },
+        bodyText: campusAuthHtml,
+        routeKind: 'tunnel',
+        sanitizeConfig: cfgDefaults.sanitize,
+      }),
+      null,
+      '含校园统一认证提醒词的页面绝不可误判为 WAF',
+    );
+
+    // 2) 多段词零宽打散 & 规则持久化存储 + 停用词过滤
+    const splitJndi = sanitizeMod.splitMatchedKeyword('${jndi:ldap:');
+    assert.ok(splitJndi.includes(sanitizeMod.OUTBOUND_MARKER), '复合触发词应插入 U+2060');
+    assert.strictEqual(sanitizeMod.stripOutboundMarker(splitJndi), '${jndi:ldap:', '剥离 U+2060 后应无损还原');
+
+    const storeDir = tempDir('waf-store');
+    const store1 = wafLearn.createWafRuleStore({ dataPath: storeDir, maxRules: 10 });
+    assert.strictEqual(store1.addRule('the').added, false, '普通英文短词应被安全过滤');
+    assert.strictEqual(store1.addRule('model').added, false, 'JSON 保留词应被安全过滤');
+    assert.strictEqual(store1.addRule('${jndi:ldap:', { kind: 'waf-html' }).added, true);
+    assert.strictEqual(store1.addRule('base64_decode', { kind: 'waf-502' }).added, true);
+    const store2 = wafLearn.createWafRuleStore({ dataPath: storeDir, maxRules: 10 });
+    assert.strictEqual(store2.size(), 2, '重启后应能从 waf-learned.json 恢复已学规则');
+    assert.strictEqual(store2.clear(), 2);
+    assert.strictEqual(store2.size(), 0);
+
+    // 3) 网关端到端：首次命中 WAF 200 HTML -> 无 token 消耗探针自学习 -> 透明打散重发成功 -> 二次 0 探针命中；关闭自学习则返 HTTP 403 ZHIXIAOHANG_WAF_BLOCKED
+    let probeRequests = 0;
+    let realRequests = 0;
+    let forceUpstreamReal502 = false;
+    const wafServer = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        const isProbe = req.headers.authorization === 'Bearer zxh-guard-waf-probe';
+        if (isProbe) probeRequests += 1;
+        else realRequests += 1;
+
+        if (forceUpstreamReal502) {
+          res.writeHead(502, { 'content-type': 'text/html', server: 'none' });
+          res.end('<html><head><title>502 Bad Gateway</title></head><body><center>none</center></body></html>');
+          return;
+        }
+        if (raw.includes('${jndi:ldap:')) {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', server: 'none' });
+          res.end(realWafHtml);
+          return;
+        }
+        if (raw.includes('base64_decode')) {
+          res.writeHead(502, { 'content-type': 'text/html', server: 'none' });
+          res.end('<html><head><title>502 Bad Gateway</title></head><body><center>none</center></body></html>');
+          return;
+        }
+        if (isProbe) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'gateway.auth_failed', message: 'invalid token' } }));
+          return;
+        }
+        let parsed = null;
+        try { parsed = raw ? JSON.parse(raw) : null; } catch { parsed = null; }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, echo: parsed ? parsed.input : '' }));
+      });
+    });
+    await new Promise((resolve) => wafServer.listen(0, '127.0.0.1', resolve));
+    const wafUp = { port: wafServer.address().port, close: () => wafServer.close() };
+
+    const gwDataDir = tempDir('waf-gw-data');
+    let autoLearnOn = true;
+    const gw = createGateway({
+      dataPath: gwDataDir,
+      getConfig: () => baseConfig({
+        baseUrl: `http://127.0.0.1:${wafUp.port}/v1`,
+        sanitize: {
+          ...baseConfig().sanitize,
+          wafAutoLearn: autoLearnOn,
+        },
+      }),
+      tunnel: {
+        ensureReady: async () => false,
+        touch: () => {},
+        status: () => ({ state: 'stopped' }),
+      },
+      log: () => {},
+    });
+    gw.setRouteCache({ at: Date.now(), route: { kind: 'direct', agent: undefined } });
+    const gPort = await gw.listen([0]);
+    try {
+      // Case A: 首次带 ${jndi:ldap://example.com/a} -> 触发 WAF 200 HTML -> 自动学习并透明重试成功且回包无损还原
+      const payload1 = 'prefix '.repeat(100) + 'const x = "${jndi:ldap://example.com/a}"; ' + 'suffix '.repeat(100);
+      const r1 = await request(gPort, { path: '/v1/responses', body: { model: 'deepseek-v4.1-flash', input: payload1 } });
+      assert.strictEqual(r1.status, 200, `WAF 200 HTML 应自动学习并透明自愈，实际 HTTP ${r1.status}: ${r1.text}`);
+      assert.strictEqual(JSON.parse(r1.text).echo, payload1, '回包应自动剥离 U+2060 无损还原原始内容');
+      assert.ok(probeRequests > 0, '首次学习应走无效鉴权探针');
+      assert.ok(gw.wafRules.size() >= 1, '应已持久化学习至少 1 条 WAF 规则');
+      assert.strictEqual(gw.stats.wafAutoRecovered, 1);
+
+      // Case B: 第二次发送同类触发词 -> 直接命中已学规则，0 探针一次成功
+      const probesBeforeSecond = probeRequests;
+      const r2 = await request(gPort, { path: '/v1/responses', body: { model: 'deepseek-v4.1-flash', input: 'again ${jndi:ldap://b.com}' } });
+      assert.strictEqual(r2.status, 200);
+      assert.strictEqual(probeRequests, probesBeforeSecond, '命中已学规则后不应再发起探针');
+
+      // Case C: 命中 WAF 502 (Server: none 拦 base64_decode) -> 经基线校验确认是 WAF -> 自动学习并透明自愈
+      const r3 = await request(gPort, { path: '/v1/responses', body: { model: 'deepseek-v4.1-flash', input: 'run base64_decode("abc") here' } });
+      assert.strictEqual(r3.status, 200, `WAF 502 应自动学习并透明自愈，实际 HTTP ${r3.status}: ${r3.text}`);
+      assert.strictEqual(JSON.parse(r3.text).echo, 'run base64_decode("abc") here');
+      assert.strictEqual(gw.stats.wafAutoRecovered, 2);
+
+      // Case D: 真上游故障 502 ("ok" 基线也 502) -> 不误学、不报 OFF_CAMPUS，返回上游 502 ZHIXIAOHANG_UPSTREAM_ERROR
+      forceUpstreamReal502 = true;
+      const rulesBeforeReal502 = gw.wafRules.size();
+      const rReal502 = await request(gPort, { path: '/v1/responses', body: { model: 'deepseek-v4.1-flash', input: 'hello normal text' } });
+      assert.strictEqual(rReal502.status, 502);
+      assert.strictEqual(JSON.parse(rReal502.text).error.code, 'ZHIXIAOHANG_UPSTREAM_ERROR');
+      assert.strictEqual(gw.wafRules.size(), rulesBeforeReal502, '上游真 502 时不应污染规则库');
+      forceUpstreamReal502 = false;
+
+      // Case E: 清空规则 + 关闭 wafAutoLearn -> 命中 WAF 200 HTML 返回 HTTP 403 ZHIXIAOHANG_WAF_BLOCKED（带事件编号），不再误报 ZHIXIAOHANG_OFF_CAMPUS
+      gw.clearWafLearnedRules();
+      autoLearnOn = false;
+      const rBlocked = await request(gPort, { path: '/v1/responses', body: { model: 'deepseek-v4.1-flash', input: '${jndi:ldap://blocked.test}' } });
+      assert.strictEqual(rBlocked.status, 403, `关闭自学习时命中 WAF 应返 HTTP 403，实际 ${rBlocked.status}`);
+      const blockedBody = JSON.parse(rBlocked.text);
+      assert.strictEqual(blockedBody.error.code, 'ZHIXIAOHANG_WAF_BLOCKED');
+      assert.strictEqual(blockedBody.error.eventId, '202612181480253085');
+      assert.ok(blockedBody.error.message.includes('隧道正常') && blockedBody.error.message.includes('202612181480253085'));
+      assert.strictEqual(gw.stats.wafBlocked, 1);
+
+      // Case F: 检查 /health 快照与面板 HTML
+      const snap = gw.statusSnapshot();
+      assert.strictEqual(snap.sanitize.wafAutoLearn, false);
+      assert.strictEqual(snap.counters.wafBlocked, 1);
+      assert.strictEqual(snap.counters.wafAutoRecovered, 2);
+      const html = fs.readFileSync(path.join(root, 'renderer/config.html'), 'utf8');
+      assert.ok(html.includes('id="wafAutoLearn"'), 'config.html 应包含 wafAutoLearn 开关');
+      assert.ok(html.includes('id="clearWafRulesBtn"'), 'config.html 应包含清空已学规则按钮');
+    } finally {
+      gw.close();
+      wafUp.close();
     }
   });
 

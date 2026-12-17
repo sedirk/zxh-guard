@@ -93,6 +93,8 @@
       "phpmyadmin",
       "adminer"
     ],
+    "wafAutoLearn": true,
+    "wafMaxLearnedRules": 100,
     "maxInputTokens": 1048576
   },
   "upstreamTimeoutMs": 600000

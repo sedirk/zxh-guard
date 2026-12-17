@@ -1,5 +1,13 @@
 # 变更记录
 
+## 1.11.0
+
+- **校内 WAF 精准识别、防误报加固与轻量自学习透明自愈（`lib/waf-learn.js` + `lib/sanitize.js` + `lib/gateway.js` + `lib/config.js` + `lib/config-admin.js` + `main.js` + `renderer/config.html`）**：
+  - **精准识别校内 WAF 拦截，杜绝误报 `ZHIXIAOHANG_OFF_CAMPUS`**：`detectWafBlock()` 准确区分校内 WAF 拦截页（`HTTP 200 text/html`「访问禁止 / 检测到可疑访问，事件编号：...」、隧道模式下无校内认证提示的 `200 text/html`，以及疑似 WAF 的 `HTTP 502` + `Server: none`）与真正的校园网掉线/认证过期；未自愈或关闭自学习时返回明确的 `HTTP 403 ZHIXIAOHANG_WAF_BLOCKED`（附 WAF 事件编号与“隧道正常”提示），不再误导排查隧道故障。
+  - **0 Token 消耗二分自学习与透明打散重发**：新增 `lib/waf-learn.js` 并在 `gateway` 接入并发单飞自学习闭环（默认开启，可由 `sanitize.wafAutoLearn` 控制）；仅在请求真实撞到 WAF 拦截时触发，先以无效鉴权探针（`Authorization: Bearer zxh-guard-waf-probe`，0 Token / 0 额度消耗）校验 `"ok"` 基线排除上游真 502，再通过分组与二分搜索定位最小触发子串并验证多段 `U+2060` 绕过有效性，随后在同一次请求内透明打散重发；流式/非流式回包自动无损剥离 `U+2060`。
+  - **多段零宽打散升级与本地 LRU 规则库**：`lib/sanitize.js` 的 `splitMatchedKeyword()` 升级为对复合触发特征中的每个词段插入 `U+2060`（兼容原有 `phpmyadmin` / `adminer`）；安全过滤短词/停用词/JSON 保留字后持久化至数据目录 `waf-learned.json`（上限由 `sanitize.wafMaxLearnedRules` 控制，默认 100 条），后续命中 0 探针直接绕过。
+  - **配置面板与观测联动**：面板新增「校内 WAF 自动识别与轻量自学习」开关、已学规则数量/预览与「清空已学规则」按钮（`waf:clear` RPC）；状态摘要、`/health` 快照与最近请求列表同步展示 WAF 自愈计数及 `[WAF自愈]` / `[WAF拦截]` 标签；`.gitignore` 与 `scripts/check-publication.js` 同步将 `waf-learned.json` 纳入运行时排除名单。
+
 ## 1.10.1
 
 - **私有隧道防卡死与 VPN 多端互踢加固（`lib/config.js` + `config.example.json` + `lib/transport.js` + `lib/tunnel.js` + `lib/gateway.js` + `renderer/config.html`）**：

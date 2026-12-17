@@ -568,7 +568,7 @@ function registerCommands() {
         + `后端 API 池: ${poolSummary} · 选路规则: ${routeRuleText}\n`
         + `隧道 ${t.state}${t.pid ? ` (pid ${t.pid})` : ''}${t.external ? ' [复用外部实例]' : ''} · 闲置 ${Math.round((t.idleTimeoutMs || 0) / 60000)} 分钟自动关闭\n`
         + `${describeRoute()}\n`
-        + `请求 ${snapshot.counters.requests} · 协议桥接 ${snapshot.counters.responsesBridged || 0}${snapshot.counters.responsesFallbacks ? `（回退 ${snapshot.counters.responsesFallbacks}）` : ''} · 脱敏 ${snapshot.counters.outboundRewrites || 0} · 熔断等待 ${snapshot.counters.circuitWaits || 0} · 超限拦截 ${snapshot.counters.inputTooLongBlocked || 0} · 净化 ${snapshot.counters.sanitized} · 429 重试 ${snapshot.counters.retries429}\n`
+        + `请求 ${snapshot.counters.requests} · 协议桥接 ${snapshot.counters.responsesBridged || 0}${snapshot.counters.responsesFallbacks ? `（回退 ${snapshot.counters.responsesFallbacks}）` : ''} · 脱敏 ${snapshot.counters.outboundRewrites || 0}${snapshot.counters.wafAutoRecovered ? `（WAF自愈 ${snapshot.counters.wafAutoRecovered}）` : ''} · 熔断等待 ${snapshot.counters.circuitWaits || 0} · 超限拦截 ${snapshot.counters.inputTooLongBlocked || 0} · 净化 ${snapshot.counters.sanitized} · 429 重试 ${snapshot.counters.retries429}\n`
         + `代理环境变量已清除 ${proxyEnvRemoved.length} 个${snapshot.apiKeyPresent ? '' : ' · apiKey 未填写'}`
         + `${snapshot.lastError ? `\n最近错误: ${String(snapshot.lastError).slice(0, 160)}` : ''}`,
         snapshot.apiKeyPresent ? 'info' : 'warning',
@@ -905,6 +905,14 @@ async function onPanelInvoke(channel, payload) {
   }
   if (channel === 'engine:cleanup') {
     return engineManager.cleanupPersisted();
+  }
+  if (channel === 'waf:clear') {
+    if (!gateway || typeof gateway.clearWafLearnedRules !== 'function') {
+      return { ok: false, error: '守护网关未启动' };
+    }
+    const cleared = gateway.clearWafLearnedRules();
+    log(`waf-learn: cleared ${cleared} learned rule(s) via panel`);
+    return { ok: true, cleared, count: 0 };
   }
   if (channel === 'tunnel:control') {
     const action = (payload && payload.action) || 'status';
