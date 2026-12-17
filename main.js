@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 
-const { loadConfig, getActiveApiKeys, normalizeEndpointMode, getMultiEndpointSlots } = require('./lib/config');
+const { loadConfig, getActiveApiKeys, normalizeEndpointMode, resolveEndpointSwitches, getMultiEndpointSlots } = require('./lib/config');
 const { scrubProxyEnv, detectSangforInterface, detectTunInterfaces } = require('./lib/net-isolate');
 const { TunnelManager } = require('./lib/tunnel');
 const { createGateway } = require('./lib/gateway');
@@ -325,8 +325,11 @@ async function startService({ log: providedLog } = {}) {
 
   return {
     port: started.port,
+    primaryPort: started.primaryPort || null,
     ports: started.ports || (started.port ? [started.port] : []),
     mode: started.mode || normalizeEndpointMode(config.endpointMode),
+    sequentialEndpointEnabled: Boolean(started.sequentialEndpointEnabled ?? config.sequentialEndpointEnabled),
+    concurrentEndpointEnabled: Boolean(started.concurrentEndpointEnabled ?? config.concurrentEndpointEnabled),
     endpoints: started.endpoints || [],
   };
 }
@@ -369,8 +372,8 @@ function classifyConfigChanges(prevCfg, nextCfg) {
   }
   const needGatewayRestart = prevCfg.gatewayPort !== nextCfg.gatewayPort
     || prevCfg.baseUrl !== nextCfg.baseUrl;
-  const prevMode = normalizeEndpointMode(prevCfg.endpointMode);
-  const nextMode = normalizeEndpointMode(nextCfg.endpointMode);
+  const prevSwitches = resolveEndpointSwitches(prevCfg);
+  const nextSwitches = resolveEndpointSwitches(nextCfg);
   const slotSignature = (cfg) => getMultiEndpointSlots(cfg).map((s) => ({
     slotIndex: s.slotIndex,
     port: s.port,
@@ -380,8 +383,9 @@ function classifyConfigChanges(prevCfg, nextCfg) {
     active: s.active,
   }));
   const needListenerReconcile = !needGatewayRestart && (
-    prevMode !== nextMode
-    || (nextMode === 'multi' && stableJson(slotSignature(prevCfg)) !== stableJson(slotSignature(nextCfg)))
+    prevSwitches.sequentialEndpointEnabled !== nextSwitches.sequentialEndpointEnabled
+    || prevSwitches.concurrentEndpointEnabled !== nextSwitches.concurrentEndpointEnabled
+    || (nextSwitches.concurrentEndpointEnabled && stableJson(slotSignature(prevCfg)) !== stableJson(slotSignature(nextCfg)))
   );
   const pt = prevCfg.tunnel || {};
   const nt = nextCfg.tunnel || {};
@@ -432,29 +436,61 @@ function resolveActiveGatewayPort(port) {
   return explicit || livePort || configured;
 }
 
+function formatEndpointSummary(info = {}) {
+  const switches = resolveEndpointSwitches(info);
+  const ports = Array.isArray(info.ports) ? info.ports : (info.port ? [info.port] : []);
+  const primaryPort = info.primaryPort || (switches.sequentialEndpointEnabled ? (info.port || info.configuredPort) : null);
+  const concurrentPorts = primaryPort ? ports.filter((p) => p !== primaryPort) : ports;
+  if (switches.endpointMode === 'both') {
+    return `顺序 :${primaryPort || '待绑定'} + 并发 [${concurrentPorts.join(', ') || '无活跃端口'}]`;
+  }
+  if (switches.endpointMode === 'multi') {
+    return `并发 [${ports.join(', ') || '无活跃端口'}]`;
+  }
+  return `顺序 :${primaryPort || info.port || info.configuredPort || 41900}`;
+}
+
 function providerConfigText(port) {
   const snap = gateway && typeof gateway.statusSnapshot === 'function' ? gateway.statusSnapshot() : null;
-  const mode = normalizeEndpointMode((snap && snap.endpointMode) || (config && config.endpointMode));
+  const switches = resolveEndpointSwitches(snap || config || {});
+  const mode = switches.endpointMode;
   const ds1214Only = Boolean((snap && snap.ds1214Only) || (config && config.ds1214Only));
   const explicitPort = Number(port) > 0 ? Number(port) : 0;
   const configuredPort = (config && Number(config.gatewayPort) > 0) ? Number(config.gatewayPort) : 41900;
 
-  if (mode === 'multi' && !explicitPort) {
-    const slots = (snap && Array.isArray(snap.endpoints) && snap.endpoints.length > 0)
+  if (switches.concurrentEndpointEnabled && !explicitPort) {
+    const allEndpoints = (snap && Array.isArray(snap.endpoints) && snap.endpoints.length > 0)
       ? snap.endpoints
+      : [];
+    const seqEndpoint = allEndpoints.find((ep) => ep.mode === 'single') || null;
+    const slots = allEndpoints.filter((ep) => ep.mode === 'multi').length > 0
+      ? allEndpoints.filter((ep) => ep.mode === 'multi')
       : (config ? getMultiEndpointSlots(config) : []);
+    const primaryPort = (seqEndpoint && seqEndpoint.port) || (snap && snap.primaryPort) || configuredPort;
+    const seqLines = switches.sequentialEndpointEnabled
+      ? [
+        `  - [顺序 · 多号轮询池${seqEndpoint && seqEndpoint.listening === false ? ' · 未监听' : ' · 监听中'}]: http://127.0.0.1:${primaryPort}/v1`,
+      ]
+      : [];
     const activeLines = slots.length > 0
       ? slots.map((s) => {
         const num = s.slotNumber || (Number(s.slotIndex || 0) + 1);
         const statusTag = s.listening === true
           ? '监听中'
           : (s.enabled === false ? '已禁用' : (s.active === false ? '未启用' : '映射端口'));
-        return `  - 账号 #${num} (${s.label || s.id || `slot-${num}`}) [${statusTag}]: http://127.0.0.1:${s.port}/v1`;
+        return `  - [并发 · 账号 #${num} ${s.label || s.id || `slot-${num}`}] (${statusTag}): http://127.0.0.1:${s.port}/v1`;
       })
-      : [`  - （暂无账号槽位，请在配置面板添加后端 API Key，将自动映射到 :${configuredPort + 1}, :${configuredPort + 2} ...）`];
+      : [`  - （暂无并发账号槽位，请在配置面板添加后端 API Key，将自动映射到 :${configuredPort + 1}, :${configuredPort + 2} ...）`];
+    const title = mode === 'both'
+      ? 'PI-Desktop 可编辑兼容服务（顺序 + 并发双端点）'
+      : 'PI-Desktop 可编辑兼容服务（并发端点模式）';
+    const desc = mode === 'both'
+      ? `说明: 顺序主端口 :${primaryPort} 走多号额度池自动轮询/切号；并发端口 :${configuredPort + 1}+ 严格锁定对应账号（禁止切号/分流，独立限流），两者可同时使用。`
+      : `说明: 顺序主端口 :${configuredPort} 已关闭；以下并发端口严格锁定对应账号（禁止切号/分流），各账号独立限流，适合按账号并发派发子 Agent。`;
     return [
-      'PI-Desktop 可编辑兼容服务（多端点并发模式）',
-      `说明: 主端口 :${configuredPort} 已关闭；以下每个端口严格锁定对应账号（禁止切号/分流），各账号独立限流，适合按账号并发派发子 Agent。`,
+      title,
+      desc,
+      ...seqLines,
       ...activeLines,
       ds1214Only
         ? '当前模式: 仅 DS 1214 模式 (实验性) 已开启 · 双通道锁定：OpenAI Responses 用 deepseek-v4.1-flash（峰谷半价），Chat Completions 用 deepseek-flash（禁用自动桥接与交叉组合）'
@@ -463,22 +499,24 @@ function providerConfigText(port) {
       ds1214Only
         ? '模型示例: deepseek-v4.1-flash（OpenAI Responses · 峰谷半价）, deepseek-flash（Chat Completions · 全天 1×）'
         : '模型示例: minimax-m4, glm-5.4, step-5, deepseek-v4.1-flash（分时峰谷）',
-      '设置 → 模型 → 添加服务 → 自定义端点；为每个子 Agent 账号分别填入对应 Base URL，认证留空，点击获取列表并保存。',
+      '设置 → 模型 → 添加服务 → 自定义端点；按需填入顺序或并发 Base URL，认证留空，点击获取列表并保存。',
     ].join('\n');
   }
 
   const chosen = resolveActiveGatewayPort(port);
-  const matchedSlot = mode === 'multi' && explicitPort && config
+  const matchedSlot = switches.concurrentEndpointEnabled && explicitPort && config
     ? getMultiEndpointSlots(config).find((s) => s.port === explicitPort)
     : null;
   const nameLine = matchedSlot
-    ? `名称: 智小航 #${matchedSlot.slotNumber} ${matchedSlot.label || ''}${ds1214Only ? ' · DS 1214 (实验性)' : ''}`.trim()
-    : (ds1214Only ? '名称: 智小航（仅 DS 1214 模式 · 实验性）' : '名称: 智小航（可编辑）');
+    ? `名称: 智小航 并发 #${matchedSlot.slotNumber} ${matchedSlot.label || ''}${ds1214Only ? ' · DS 1214 (实验性)' : ''}`.trim()
+    : (ds1214Only ? '名称: 智小航 顺序（仅 DS 1214 模式 · 实验性）' : '名称: 智小航（顺序端点）');
   return [
     'PI-Desktop 可编辑兼容服务',
     nameLine,
     `Base URL: http://127.0.0.1:${chosen}/v1`,
-    ...(matchedSlot ? [`账号锁定: 端口 :${chosen} 严格锁定账号 #${matchedSlot.slotNumber} (${matchedSlot.label || matchedSlot.id})，不切号、不分流、独立限流`] : []),
+    ...(matchedSlot
+      ? [`账号锁定: 并发端口 :${chosen} 严格锁定账号 #${matchedSlot.slotNumber} (${matchedSlot.label || matchedSlot.id})，不切号、不分流、独立限流`]
+      : ['端点类型: 顺序端点（主端口多号池自动轮询/切号/按额度调度）']),
     ds1214Only
       ? 'API 风格: OpenAI Responses（填 deepseek-v4.1-flash，峰谷半价）或 Chat Completions（填 deepseek-flash）；仅 DS 1214 模式 (实验性) 已禁用自动桥接并拦截交叉组合'
       : 'API 风格: 建议优先选择 Chat Completions（上游支持与缓存更完善；网关仍兼容 OpenAI Responses 自动桥接）',
@@ -506,18 +544,25 @@ function registerCommands() {
       const cbText = cb.open ? ` · 熔断冷却剩余 ${Math.ceil((cb.remainingMs || 0) / 1000)}s` : '';
       const pool = snapshot.apiPool || { active: snapshot.apiKeyPresent ? 1 : 0, failovers: 0 };
       const routeRuleText = snapshot.directFirst === false ? '专属 VPN 优先' : '直连优先（不可用切 VPN）';
-      const endpointMode = normalizeEndpointMode(snapshot.endpointMode);
+      const switches = resolveEndpointSwitches(snapshot);
+      const endpointMode = switches.endpointMode;
       const ports = Array.isArray(snapshot.ports) ? snapshot.ports : (snapshot.port ? [snapshot.port] : []);
-      const endpointHeader = endpointMode === 'multi'
-        ? `智小航网关 [多端点模式 · 主端口 :${snapshot.configuredPort} 已关闭] ${ports.length ? ports.map((p) => `127.0.0.1:${p}`).join(', ') : '(无活跃监听端口)'}`
-        : `智小航网关 127.0.0.1:${snapshot.port}`;
+      const primaryPort = snapshot.primaryPort || (switches.sequentialEndpointEnabled ? snapshot.port : null);
+      const multiPorts = primaryPort ? ports.filter((p) => p !== primaryPort) : ports;
+      const endpointHeader = endpointMode === 'both'
+        ? `智小航网关 [顺序+并发双开] 顺序 127.0.0.1:${primaryPort || '待绑定'} · 并发 ${multiPorts.length ? multiPorts.map((p) => `:${p}`).join(', ') : '(无活跃端口)'}`
+        : (endpointMode === 'multi'
+          ? `智小航网关 [仅并发 · 顺序口 :${snapshot.configuredPort} 已关闭] ${ports.length ? ports.map((p) => `127.0.0.1:${p}`).join(', ') : '(无活跃监听端口)'}`
+          : `智小航网关 [顺序端点] 127.0.0.1:${snapshot.port}`);
       const ds = snapshot.ds1214 || {};
       const dsText = snapshot.ds1214Only
         ? `\n仅 DS 1214 模式 (实验性): 已开启（deepseek-v4.1-flash × /v1/responses + deepseek-flash × /v1/chat/completions · 放行 ${ds.forwarded || 0} / 拦截 ${ds.blocked || 0}）`
         : '';
-      const poolSummary = endpointMode === 'multi'
-        ? `${pool.active} 个账号独立映射（严格锁定对应账号，不切号）`
-        : `${pool.active} 个启用（额度切换 ${pool.failovers || 0} 次）`;
+      const poolSummary = endpointMode === 'both'
+        ? `${pool.active} 个账号（顺序口自动切换 ${pool.failovers || 0} 次；并发口按槽位严格锁定）`
+        : (endpointMode === 'multi'
+          ? `${pool.active} 个账号独立映射（严格锁定对应账号，不切号）`
+          : `${pool.active} 个启用（额度切换 ${pool.failovers || 0} 次）`);
       await toast(
         `${endpointHeader} · 限流 ${snapshot.rateLimit.rpm}RPM（排队 ${snapshot.rateLimit.waiting}）${cbText}${dsText}\n`
         + `后端 API 池: ${poolSummary} · 选路规则: ${routeRuleText}\n`
@@ -583,12 +628,12 @@ function registerCommands() {
     keywords: ['zhixiaohang', '智小航', 'provider', '服务', '模型', '上下文', '推理'],
     run: async () => {
       const snap = gateway && typeof gateway.statusSnapshot === 'function' ? gateway.statusSnapshot() : null;
-      const mode = normalizeEndpointMode((snap && snap.endpointMode) || (config && config.endpointMode));
-      const text = mode === 'multi' ? providerConfigText() : providerConfigText(resolveActiveGatewayPort());
+      const switches = resolveEndpointSwitches(snap || config || {});
+      const text = switches.concurrentEndpointEnabled ? providerConfigText() : providerConfigText(resolveActiveGatewayPort());
       const copied = await writeClipboardText(text, { pi });
       if (copied.ok) {
-        const summary = mode === 'multi'
-          ? `多端点配置（${(snap && snap.ports && snap.ports.length) ? snap.ports.map((p) => `:${p}`).join(', ') : '按账号顺序 :41901+'}）`
+        const summary = switches.concurrentEndpointEnabled
+          ? `${formatEndpointSummary(snap || config || {})}`
           : `http://127.0.0.1:${resolveActiveGatewayPort()}/v1`;
         await toast(
           `智小航: 已复制兼容服务配置（${summary}）。请在 设置 → 模型 → 添加服务 → 自定义端点 中粘贴，认证留空。`,
@@ -677,6 +722,7 @@ async function onPanelInvoke(channel, payload) {
     return {
       ...view,
       livePort: snap ? (Number(snap.port) || 0) : 0,
+      primaryPort: snap ? (Number(snap.primaryPort) || 0) : 0,
       livePorts: snap && Array.isArray(snap.ports) ? snap.ports : [],
       activeListenMode: snap ? snap.activeListenMode : null,
       endpoints: snap && Array.isArray(snap.endpoints) ? snap.endpoints : [],
@@ -698,9 +744,7 @@ async function onPanelInvoke(channel, payload) {
         try {
           const reconciled = await gateway.reconcileListeners({ fallbackRange: 4 });
           writeStatusFile();
-          const portLabel = reconciled.mode === 'multi'
-            ? `多端点 [${(reconciled.ports || []).join(', ') || '无活跃端口'}]`
-            : `单端点 :${reconciled.port}`;
+          const portLabel = formatEndpointSummary({ ...reconciled, configuredPort: config.gatewayPort });
           log(`配置面板已保存并热协调监听：${result.changed.join(', ') || '(无变化)'} · ${portLabel} · 保持隧道与额度缓存`);
           return {
             ...result,
@@ -708,7 +752,10 @@ async function onPanelInvoke(channel, payload) {
             hotReloaded: true,
             listenersReconciled: true,
             mode: reconciled.mode,
+            sequentialEndpointEnabled: reconciled.sequentialEndpointEnabled,
+            concurrentEndpointEnabled: reconciled.concurrentEndpointEnabled,
             port: reconciled.port,
+            primaryPort: reconciled.primaryPort || null,
             ports: reconciled.ports,
             endpoints: reconciled.endpoints,
           };
@@ -721,30 +768,34 @@ async function onPanelInvoke(channel, payload) {
       const snap = gateway.statusSnapshot();
       const livePort = Number(snap.port) || config.gatewayPort;
       writeStatusFile();
-      log(`配置面板已保存并热生效：${result.changed.join(', ') || '(无变化)'} · 保持监听 ${snap.endpointMode === 'multi' ? `[${(snap.ports || []).join(', ')}]` : livePort} 与隧道连接`);
+      log(`配置面板已保存并热生效：${result.changed.join(', ') || '(无变化)'} · 保持监听 ${formatEndpointSummary(snap)} 与隧道连接`);
       return {
         ...result,
         restarted: false,
         hotReloaded: true,
         listenersReconciled: false,
         mode: snap.endpointMode,
+        sequentialEndpointEnabled: snap.sequentialEndpointEnabled,
+        concurrentEndpointEnabled: snap.concurrentEndpointEnabled,
         port: livePort,
+        primaryPort: snap.primaryPort || null,
         ports: snap.ports || [],
         endpoints: snap.endpoints || [],
       };
     }
     try {
       const started = await restartService();
-      const portDesc = started.mode === 'multi'
-        ? `多端点 [${(started.ports || []).join(', ') || '无活跃端口'}]`
-        : `端口 ${started.port}`;
+      const portDesc = formatEndpointSummary({ ...started, configuredPort: config.gatewayPort });
       log(`配置面板已保存：${result.changed.join(', ') || '(无变化)'} · 网关重启于 ${portDesc}`);
       return {
         ...result,
         restarted: true,
         hotReloaded: false,
         mode: started.mode,
+        sequentialEndpointEnabled: started.sequentialEndpointEnabled,
+        concurrentEndpointEnabled: started.concurrentEndpointEnabled,
         port: started.port,
+        primaryPort: started.primaryPort || null,
         ports: started.ports || [],
         endpoints: started.endpoints || [],
       };
@@ -756,10 +807,13 @@ async function onPanelInvoke(channel, payload) {
   }
   if (channel === 'gateway:status') {
     if (!gateway) {
+      const cfgSwitches = resolveEndpointSwitches(config || {});
       return {
         running: false,
         configuredPort: config ? config.gatewayPort : 41900,
-        endpointMode: config ? normalizeEndpointMode(config.endpointMode) : 'single',
+        sequentialEndpointEnabled: cfgSwitches.sequentialEndpointEnabled,
+        concurrentEndpointEnabled: cfgSwitches.concurrentEndpointEnabled,
+        endpointMode: cfgSwitches.endpointMode,
         ds1214Only: Boolean(config && config.ds1214Only),
         ds1214: { enabled: Boolean(config && config.ds1214Only), experimental: true, forwarded: 0, blocked: 0 },
         ports: [],
@@ -773,8 +827,11 @@ async function onPanelInvoke(channel, payload) {
     return {
       running: true,
       port: snap.port,
+      primaryPort: snap.primaryPort || null,
       ports: snap.ports || [],
       configuredPort: snap.configuredPort,
+      sequentialEndpointEnabled: snap.sequentialEndpointEnabled,
+      concurrentEndpointEnabled: snap.concurrentEndpointEnabled,
       endpointMode: snap.endpointMode,
       activeListenMode: snap.activeListenMode,
       ds1214Only: snap.ds1214Only,
@@ -951,8 +1008,8 @@ async function onPanelInvoke(channel, payload) {
     if (!port) {
       return {
         ok: false,
-        error: snap.endpointMode === 'multi'
-          ? '多端点模式下暂无监听端口，请先启用至少一个已填写 API Key 的账号'
+        error: snap.concurrentEndpointEnabled && !snap.sequentialEndpointEnabled
+          ? '仅并发端点模式下暂无监听端口，请先启用至少一个已填写 API Key 的账号'
           : '本地守护网关尚未监听端口',
       };
     }
@@ -1027,9 +1084,12 @@ function onContextCardItems(input) {
       onSelect: 'open_config',
     });
   } else if (!snap.apiKeyPresent) {
-    const portLabel = snap.endpointMode === 'multi'
+    const switches = resolveEndpointSwitches(snap);
+    const portLabel = switches.endpointMode === 'multi'
       ? `:${snap.configuredPort + 1}+`
-      : `:${snap.port || snap.configuredPort}`;
+      : (switches.endpointMode === 'both'
+        ? `:${snap.primaryPort || snap.configuredPort} + :${snap.configuredPort + 1}+`
+        : `:${snap.port || snap.configuredPort}`);
     rows.push({
       id: 'gateway',
       title: zh ? `网关待配置 ${portLabel}` : `Gateway needs API key ${portLabel}`,
@@ -1040,36 +1100,48 @@ function onContextCardItems(input) {
   } else {
     const rl = snap.rateLimit || {};
     const pool = snap.apiPool || {};
-    const isMulti = snap.endpointMode === 'multi';
+    const switches = resolveEndpointSwitches(snap);
+    const seqOn = switches.sequentialEndpointEnabled;
+    const conOn = switches.concurrentEndpointEnabled;
+    const isMultiOnly = conOn && !seqOn;
+    const isBoth = seqOn && conOn;
     const ports = Array.isArray(snap.ports) ? snap.ports : (snap.port ? [snap.port] : []);
+    const primaryPort = snap.primaryPort || (seqOn ? snap.port : null);
+    const multiPorts = primaryPort ? ports.filter((p) => p !== primaryPort) : ports;
     const routeLabel = snap.lastRoute
       ? (snap.lastRoute.startsWith('tunnel') ? (zh ? '专属 VPN' : 'VPN tunnel') : (zh ? '校园直连' : 'Direct'))
       : (snap.directFirst === false ? (zh ? '专属 VPN' : 'VPN tunnel') : (zh ? '直连优先' : 'Direct-first'));
     const rpmCap = (pool.active || 0) > 1 && rl.totalCapacityRpm ? rl.totalCapacityRpm : (rl.rpm || 28);
     const poolTagsZh = [];
-    if (!isMulti && pool.failovers) poolTagsZh.push(`切 ${pool.failovers}`);
-    if (!isMulti && pool.rpmOverflows) poolTagsZh.push(`分流 ${pool.rpmOverflows}`);
+    if (seqOn && pool.failovers) poolTagsZh.push(`切 ${pool.failovers}`);
+    if (seqOn && pool.rpmOverflows) poolTagsZh.push(`分流 ${pool.rpmOverflows}`);
     const poolTagsEn = [];
-    if (!isMulti && pool.failovers) poolTagsEn.push(`${pool.failovers} switched`);
-    if (!isMulti && pool.rpmOverflows) poolTagsEn.push(`${pool.rpmOverflows} overflow`);
-    const poolTextZh = isMulti
-      ? ` · ${ports.length}/${pool.active || 0} 端口锁定账号`
-      : ((pool.active || 0) > 1
-        ? ` · ${pool.active} 个 API${poolTagsZh.length ? `（${poolTagsZh.join(' / ')}）` : ''}`
-        : '');
-    const poolTextEn = isMulti
-      ? ` · ${ports.length}/${pool.active || 0} locked ports`
-      : ((pool.active || 0) > 1
-        ? ` · ${pool.active} API keys${poolTagsEn.length ? ` (${poolTagsEn.join(' / ')})` : ''}`
-        : '');
-    const portsShort = ports.length === 0
+    if (seqOn && pool.failovers) poolTagsEn.push(`${pool.failovers} switched`);
+    if (seqOn && pool.rpmOverflows) poolTagsEn.push(`${pool.rpmOverflows} overflow`);
+    const poolTextZh = isBoth
+      ? ` · 顺序池${poolTagsZh.length ? `（${poolTagsZh.join(' / ')}）` : ''} + ${multiPorts.length}/${pool.active || 0} 并发口`
+      : (isMultiOnly
+        ? ` · ${multiPorts.length}/${pool.active || 0} 并发口锁定账号`
+        : ((pool.active || 0) > 1
+          ? ` · ${pool.active} 个 API${poolTagsZh.length ? `（${poolTagsZh.join(' / ')}）` : ''}`
+          : ''));
+    const poolTextEn = isBoth
+      ? ` · seq pool${poolTagsEn.length ? ` (${poolTagsEn.join(' / ')})` : ''} + ${multiPorts.length}/${pool.active || 0} concurrent`
+      : (isMultiOnly
+        ? ` · ${multiPorts.length}/${pool.active || 0} locked ports`
+        : ((pool.active || 0) > 1
+          ? ` · ${pool.active} API keys${poolTagsEn.length ? ` (${poolTagsEn.join(' / ')})` : ''}`
+          : ''));
+    const formatPortsList = (list) => (list.length === 0
       ? (zh ? '（无活跃端口）' : '(no active port)')
-      : (ports.length <= 3
-        ? ports.map((p) => `:${p}`).join(', ')
-        : `:${ports[0]}~:${ports[ports.length - 1]} (${ports.length})`);
-    const gatewayTitle = isMulti
-      ? (zh ? `多端点运行中 ${portsShort}` : `Multi-endpoint ${portsShort}`)
-      : (zh ? `网关运行中 :${snap.port}` : `Gateway active :${snap.port}`);
+      : (list.length <= 3
+        ? list.map((p) => `:${p}`).join(', ')
+        : `:${list[0]}~:${list[list.length - 1]} (${list.length})`));
+    const gatewayTitle = isBoth
+      ? (zh ? `顺序+并发 :${primaryPort || snap.configuredPort} · ${formatPortsList(multiPorts)}` : `Seq+Conc :${primaryPort || snap.configuredPort} · ${formatPortsList(multiPorts)}`)
+      : (isMultiOnly
+        ? (zh ? `并发端点运行中 ${formatPortsList(multiPorts)}` : `Concurrent ${formatPortsList(multiPorts)}`)
+        : (zh ? `顺序端点运行中 :${snap.port}` : `Sequential :${snap.port}`));
     const dsSuffixZh = snap.ds1214Only ? ' · 仅 DS 1214 (实验性)' : '';
     const dsSuffixEn = snap.ds1214Only ? ' · DS 1214-only (Exp)' : '';
     rows.push({
@@ -1078,7 +1150,7 @@ function onContextCardItems(input) {
       detail: zh
         ? `${routeLabel}${poolTextZh}${dsSuffixZh} · 限流 ${rl.admitted || 0}/${rpmCap} RPM${rl.waiting ? `（排队 ${rl.waiting}）` : ''} · 累计 ${snap.counters?.requests || 0} 请求`
         : `${routeLabel}${poolTextEn}${dsSuffixEn} · ${rl.admitted || 0}/${rpmCap} RPM${rl.waiting ? ` (${rl.waiting} queued)` : ''} · ${snap.counters?.requests || 0} req(s)`,
-      status: (isMulti && ports.length === 0) ? 'failed' : (rl.waiting > 0 ? 'running' : 'completed'),
+      status: (ports.length === 0) ? 'failed' : (rl.waiting > 0 ? 'running' : 'completed'),
       onSelect: 'open_config',
     });
 
@@ -1097,7 +1169,7 @@ function onContextCardItems(input) {
 
     const q = snap.quota;
     const qs = q && q.summary ? q.summary : null;
-    const epByKeyId = new Map((Array.isArray(snap.endpoints) ? snap.endpoints : []).map((ep) => [ep.id, ep]));
+    const epByKeyId = new Map((Array.isArray(snap.endpoints) ? snap.endpoints : []).filter((ep) => ep.mode === 'multi').map((ep) => [ep.id, ep]));
     if (q && q.enabled && qs && (qs.knownKeys > 0 || qs.exhaustedKeys > 0)) {
       const fmtPts = (n) => {
         const v = Number(n) || 0;
@@ -1109,14 +1181,16 @@ function onContextCardItems(input) {
       const qStatus = (allExhausted || lowCritical) ? 'failed' : (lowWarn ? 'running' : 'completed');
       const resetPartZh = qs.earliestResetCountdown ? ` · 重置 ${qs.earliestResetCountdown}` : '';
       const resetPartEn = qs.earliestResetCountdown ? ` · reset ${qs.earliestResetCountdown}` : '';
-      const autoSuffixZh = (!isMulti && q.autoPriorityByReset) ? '·按重置自动' : '';
-      const autoSuffixEn = (!isMulti && q.autoPriorityByReset) ? ' · auto-reset' : '';
-      const stratZh = isMulti
-        ? '多端点锁定账号'
-        : ((q.strategy === 'priority' ? '按优先级' : '周期优先') + autoSuffixZh);
-      const stratEn = isMulti
-        ? 'multi-endpoint locked'
-        : ((q.strategy === 'priority' ? 'priority' : 'daily-first') + autoSuffixEn);
+      const autoSuffixZh = (seqOn && q.autoPriorityByReset) ? '·按重置自动' : '';
+      const autoSuffixEn = (seqOn && q.autoPriorityByReset) ? ' · auto-reset' : '';
+      const seqStratZh = (q.strategy === 'priority' ? '按优先级' : '周期优先') + autoSuffixZh;
+      const seqStratEn = (q.strategy === 'priority' ? 'priority' : 'daily-first') + autoSuffixEn;
+      const stratZh = isBoth
+        ? `顺序:${seqStratZh} · 并发:锁定`
+        : (isMultiOnly ? '仅并发（锁定账号）' : seqStratZh);
+      const stratEn = isBoth
+        ? `seq:${seqStratEn} · conc:locked`
+        : (isMultiOnly ? 'concurrent locked' : seqStratEn);
       rows.push({
         id: 'quota',
         title: allExhausted
@@ -1131,7 +1205,7 @@ function onContextCardItems(input) {
         onSelect: 'open_config',
       });
       const enabledKeys = Array.isArray(q.keys) ? q.keys.filter((k) => k && k.enabled) : [];
-      if (!isMulti && q.autoPriorityByReset) {
+      if (seqOn && q.autoPriorityByReset) {
         enabledKeys.sort((a, b) => {
           const ea = Number.isFinite(Number(a.effectivePriority)) ? Number(a.effectivePriority) : Infinity;
           const eb = Number.isFinite(Number(b.effectivePriority)) ? Number(b.effectivePriority) : Infinity;
@@ -1139,13 +1213,13 @@ function onContextCardItems(input) {
           return (Number(a.priority) || 0) - (Number(b.priority) || 0);
         });
       }
-      if (enabledKeys.length >= 2 || (isMulti && enabledKeys.length >= 1)) {
+      if (enabledKeys.length >= 2 || (conOn && enabledKeys.length >= 1)) {
         for (const k of enabledKeys) {
           const suffix = k.maskedKey ? String(k.maskedKey).slice(-4) : '';
-          const ep = isMulti ? epByKeyId.get(k.id) : null;
+          const ep = conOn ? epByKeyId.get(k.id) : null;
           const portTag = ep && ep.port ? `[:${ep.port}] ` : '';
           const effRank = Number.isFinite(Number(k.effectivePriority)) ? Number(k.effectivePriority) : null;
-          const effPrefix = (!isMulti && q.autoPriorityByReset && effRank !== null)
+          const effPrefix = (seqOn && q.autoPriorityByReset && effRank !== null)
             ? (zh
               ? `自动#${effRank}${effRank !== k.priority ? `(原#${k.priority})` : ''} `
               : `Auto #${effRank}${effRank !== k.priority ? ` (was #${k.priority})` : ''} `)
@@ -1354,7 +1428,7 @@ module.exports = {
 
     registerCommands();
     writeStatusFile();
-    log(`loaded · config=${config.source} · gatewayPort=${config.gatewayPort} · endpointMode=${config.endpointMode} · ds1214Only=${config.ds1214Only ? 'on(experimental)' : 'off'} · rpm=${config.rateLimit.rpm} · tunnel=${config.tunnel.enabled ? 'on-demand' : 'off'}`);
+    log(`loaded · config=${config.source} · gatewayPort=${config.gatewayPort} · endpoints=seq:${config.sequentialEndpointEnabled ? 'on' : 'off'},con:${config.concurrentEndpointEnabled ? 'on' : 'off'}(${config.endpointMode}) · ds1214Only=${config.ds1214Only ? 'on(experimental)' : 'off'} · rpm=${config.rateLimit.rpm} · tunnel=${config.tunnel.enabled ? 'on-demand' : 'off'}`);
 
     log('provider 声明已移除；用命令“显示可编辑兼容服务配置”在 PI-Desktop 中手动添加普通兼容服务');
   },

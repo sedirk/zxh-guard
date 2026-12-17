@@ -2,18 +2,17 @@
 
 ## 1.10.0
 
-- **单端点轮询 / 多端点并发模式互斥热切换（`lib/config.js` + `lib/config-admin.js` + `lib/gateway.js` + `main.js` + `renderer/config.html`）**：
-  - 新增 `endpointMode` 配置项（`"single"` | `"multi"`，默认 `"single"` 保持完全向后兼容）：
-    - **单端点轮询模式（`single`）**：仅监听主端口（默认 `41900`，占用时顺延 `+1~+4`），维持原有全量多号额度调度、自动优先级与同层 RPM 拥塞分流能力。
-    - **多端点并发模式（`multi`）**：**关闭主端口（`41900` 不监听）**，按配置中的 `apiKeys` 顺序将每个账号固定映射至 `gatewayPort + 1, +2, +3...`（如 `41901`、`41902`、`41903`…）；启用且填有 Key 的槽位开启监听，禁用槽位停监听且不串号。
-  - **严格锁定对应账号与独立限流**：发往某槽位端口的请求严格锁定该槽位绑定的账号，**禁止**跨账号故障转移或 RPM 分流（触发额度耗尽或错误时原样返回）；各账号保持独立 `per-account RPM` 限流窗口，便于并发向多个子 Agent 分配独立端口。
-  - **热协调不中断隧道**：在 `classifyConfigChanges()` 中区分 `needListenerReconcile`，切换单/多端点模式或调整多端点槽位启停/顺序时，通过 `gateway.reconcileListeners()` 热协调监听端口，**不重启已连通的 `zju-connect` 隧道且不清空算力额度缓存**。
+- **「顺序」与「并发」双独立端点开关热切换（`lib/config.js` + `lib/config-admin.js` + `lib/gateway.js` + `main.js` + `renderer/config.html`）**：
+  - 新增独立布尔配置 `sequentialEndpointEnabled`（默认 `true`）与 `concurrentEndpointEnabled`（默认 `false`），同时派生并向后兼容 `endpointMode`（`"single"` | `"multi"` | `"both"`）：
+    - **顺序端点（默认开启，主端口 `:41900`）**：单入口自动按策略轮询多账号池、额度耗尽无感切号、按重置时间自动编排与同层 RPM 拥塞分流；主端口被占时自动顺延并避让并发槽位端口。
+    - **并发端点（默认关闭，槽位端口 `:41901` / `:41902` / …）**：按 `apiKeys` 顺序固定映射至 `gatewayPort + 1, +2, +3...`；启用且填有 Key 的槽位开启监听，禁用槽位停监听且不串号；发往槽位端口的请求**严格锁定对应账号**，禁止跨账号故障转移或 RPM 分流，各账号保持独立 `per-account RPM` 限流窗口，适合为不同子 Agent 分配独立端口并发执行。
+    - **支持单开或同时开启（`both`）与防双关兜底**：两个开关可同时打开——顺序主端口走多号轮询池、并发槽位端口严格锁定对应账号，互不干扰；前端与配置校验阻止同时关闭，手动改写配置双关时自动兜底恢复开启顺序端点并记录警告。
+  - **热协调不中断隧道**：在 `classifyConfigChanges()` 中区分 `needListenerReconcile`，切换「顺序 / 并发」开关或调整槽位启停/顺序时，通过 `gateway.reconcileListeners()` 热协调监听端口，**不重启已连通的 `zju-connect` 隧道且不清空算力额度缓存**。
 - **独立全局「仅 DS 1214 模式 (实验性)」开关（`lib/ds1214-bypass.js` + `lib/gateway.js` + `main.js` + `renderer/config.html`）**：
   - 新增 `ds1214Only` 配置项（默认 `false`），在配置面板、命令输出、上下文浮卡与日志中均明确标注「**(实验性)**」（上游不稳定且变化频繁）。
-  - 开启后对**所有当前活跃端点**（无论单端点还是多端点）即时热生效，严格锁定实测有效的 DS 1214 双通道直透传：① `POST /v1/responses` 锁定 `model === "deepseek-v4.1-flash"`（峰谷半价主力，预期上游返回标签 `deepseek/deepseek-flash`，强制规范化 `store: false` 并拦截非空 `previous_response_id`）；② `POST /v1/chat/completions` 锁定 `model === "deepseek-flash"`（全天 1× 标准 Chat，预期上游返回标签 `deepseek-v4.1-flash-1214`）；`GET /v1/models` 过滤仅返回这两款模型并精确声明各自单协议 `inbound`。彻底禁用 `Responses → Chat` 自动桥接与 404 回退，本地拦截会落回 `1017` 权重的交叉组合（如 `deepseek-flash × responses`、`deepseek-v4.1-flash × chat`）及其他路径（如 `/v1/messages`），原样保留 `reasoning` / `tools` / `prompt_cache_key` 以保护 KV 前缀缓存，并附加诊断响应头 `x-zxh-ds1214-mode: experimental` / `x-zxh-ds1214-route` / `x-zxh-ds1214-blocked`、上游模型漂移检测与 `/health` 放行/拦截/双池/缓存统计。
+  - 开启后对**所有当前活跃端点**（顺序主端口与全部并发槽位端口同时生效）即时热生效，严格锁定实测有效的 DS 1214 双通道直透传：① `POST /v1/responses` 锁定 `model === "deepseek-v4.1-flash"`（峰谷半价主力，预期上游返回标签 `deepseek/deepseek-flash`，强制规范化 `store: false` 并拦截非空 `previous_response_id`）；② `POST /v1/chat/completions` 锁定 `model === "deepseek-flash"`（全天 1× 标准 Chat，预期上游返回标签 `deepseek-v4.1-flash-1214`）；`GET /v1/models` 过滤仅返回这两款模型并精确声明各自单协议 `inbound`。彻底禁用 `Responses → Chat` 自动桥接与 404 回退，本地拦截会落回 `1017` 权重的交叉组合（如 `deepseek-flash × responses`、`deepseek-v4.1-flash × chat`）及其他路径（如 `/v1/messages`），原样保留 `reasoning` / `tools` / `prompt_cache_key` 以保护 KV 前缀缓存，并附加诊断响应头 `x-zxh-ds1214-mode: experimental` / `x-zxh-ds1214-route` / `x-zxh-ds1214-blocked`、上游模型漂移检测与 `/health` 放行/拦截/双池/缓存统计。
 - **配置面板、浮卡与可观测性升级**：
-  - 配置面板第 3 步升级为「运行模式与模型面板端点」，内置端点模式下拉与「仅 DS 1214 模式 (实验性)」开关卡片；多端点模式下在账号池每行展示固定槽位端口徽标（`:41901`、`:41902`…）并提供逐槽位「复制端点 / 复制说明」按钮，诊断区新增 DS 1214 放行/拦截统计条；PI-Desktop `0.24.0+` 原生上下文浮卡同步呈现多端点端口汇总、各账号映射端口及 `仅 DS 1214 模式 (实验性)` 状态行。
-
+  - 配置面板第 3 步升级为「运行模式与模型面板端点」，提供「顺序端点（主端口 `:41900`）」与「并发端点（槽位端口 `:41901+`）」两个独立开关卡片（默认开顺序、可同时开）以及「仅 DS 1214 模式 (实验性)」开关卡片；开启并发端点时账号池每行展示固定槽位端口徽标（`:41901`、`:41902`…）并提供逐槽位「复制端点 / 复制说明」按钮，双开时同时展示顺序主端口卡片与并发槽位列表，诊断区新增 DS 1214 放行/拦截统计条；PI-Desktop `0.24.0+` 原生上下文浮卡同步呈现顺序/并发/双开端点汇总、各账号映射端口及 `仅 DS 1214 模式 (实验性)` 状态行。
 ## 1.9.2
 
 - **撤除 `deepseek/deepseek-v4.1-flash` 快捷预设与示例（`renderer/config.html` + `main.js` + `test/run-tests.js`）**：

@@ -6,6 +6,8 @@
   "apiKeys": [],
   "baseUrl": "https://token.nuaa.edu.cn/v1",
   "gatewayPort": 41900,
+  "sequentialEndpointEnabled": true,
+  "concurrentEndpointEnabled": false,
   "endpointMode": "single",
   "ds1214Only": false,
   "rateLimit": {

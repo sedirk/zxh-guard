@@ -622,6 +622,11 @@
     background: rgba(255, 255, 255, 0.025);
     border: 1px solid #303038;
   }
+  .endpoint-switch-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 8px;
+  }
   .switch-card.experimental {
     border-color: rgba(245, 158, 11, 0.34);
     background: rgba(245, 158, 11, 0.06);
@@ -756,7 +761,7 @@
         </div>
         <div class="api-policy-grid">
           <div id="multiModePolicyNote" class="policy-muted-note">
-            🔒 当前已选择「多端点并发模式」：以下单端点池调度/自动优先级/RPM 分流选项暂不生效，每个端口严格锁定对应账号（不切号、不分流、每账号独立限流）。切换回单端点模式后自动恢复。
+            🔒 当前仅开启「并发端点」（顺序主端口已关闭）：以下顺序池调度/自动优先级/RPM 分流选项暂不生效，每个并发端口严格锁定对应账号（不切号、不分流、每账号独立限流）。
           </div>
           <div class="field">
             <label for="quotaStrategy">多号算力调度策略</label>
@@ -807,25 +812,43 @@
     <section class="group highlight">
       <div class="section-header">
         <h3 class="section">3. 运行模式与模型面板端点</h3>
-        <span id="modeBadge" class="badge ok">单端点轮询</span>
+        <span id="modeBadge" class="badge ok">顺序端点</span>
       </div>
 
       <div class="field wide">
         <div class="mode-panel-grid">
           <div class="field">
-            <label for="endpointMode">网关端点模式（热切换，不中断隧道与额度缓存）</label>
-            <select id="endpointMode">
-              <option value="single">单端点轮询模式（默认，仅监听主端口 :41900，多账号池自动轮询与切号）</option>
-              <option value="multi">多端点并发模式（关闭主端口，按账号顺序固定映射 :41901 / :41902 / :41903…，严格锁定账号、独立限流）</option>
-            </select>
-            <span class="hint" id="endpointModeHint">单端点模式适合单入口自动调度多账号；多端点模式适合为不同子 Agent 分配独立端口并发执行，发往某端口的请求严格锁定该槽位账号，绝不切号或分流。</span>
+            <label style="margin-bottom:4px;">网关端点开关（热切换，不中断隧道与额度缓存；支持单开或同时开启）</label>
+            <div class="endpoint-switch-grid">
+              <label class="switch-card" for="sequentialEndpointEnabled">
+                <span class="switch-card-text">
+                  <span class="switch-card-title" id="seqSwitchTitle">顺序端点（主端口 :41900）</span>
+                  <span class="hint">默认开启。单入口自动按策略轮询多账号池、额度耗尽切号、按重置时间自动编排与 RPM 拥塞分流。</span>
+                </span>
+                <span class="switch-toggle">
+                  <input id="sequentialEndpointEnabled" type="checkbox" checked>
+                  <span class="switch-slider"></span>
+                </span>
+              </label>
+              <label class="switch-card" for="concurrentEndpointEnabled">
+                <span class="switch-card-text">
+                  <span class="switch-card-title" id="conSwitchTitle">并发端点（槽位端口 :41901+）</span>
+                  <span class="hint">默认关闭。按账号顺序固定映射 :41901 / :41902…，每个端口严格锁定对应账号、独立限流，适合子 Agent 并发。</span>
+                </span>
+                <span class="switch-toggle">
+                  <input id="concurrentEndpointEnabled" type="checkbox">
+                  <span class="switch-slider"></span>
+                </span>
+              </label>
+            </div>
+            <span class="hint" id="endpointModeHint">可单独开启「顺序」或「并发」，也可两者同时开启（主端口走顺序轮询，槽位端口严格锁定对应账号）；至少需保留一个开启。</span>
           </div>
           <div class="field">
             <label style="margin-bottom:4px;">DS 1214 专用通道开关 <span class="badge-exp">实验性</span></label>
             <label class="switch-card experimental" for="ds1214Only">
               <span class="switch-card-text">
                 <span class="switch-card-title">仅 DS 1214 模式 (实验性) — 锁定 deepseek-v4.1-flash × Responses 与 deepseek-flash × Chat</span>
-                <span class="hint">实验性功能（上游不稳定且变化频繁）。开启后对所有当前活跃端点（单端点与多端点均生效）强制走实测 DS 1214 双通道直透传：仅放行 GET /v1/models（仅返这两款模型）、POST /v1/responses（锁定 deepseek-v4.1-flash，峰谷半价，拦截非空 previous_response_id）与 POST /v1/chat/completions（锁定 deepseek-flash，全天 1×），彻底禁用 Responses→Chat 自动桥接与 404 回退，交叉组合及其他路径/模型将被本地拦截。</span>
+                <span class="hint">实验性功能（上游不稳定且变化频繁）。开启后对所有当前活跃端点（顺序与并发均生效）强制走实测 DS 1214 双通道直透传：仅放行 GET /v1/models（仅返这两款模型）、POST /v1/responses（锁定 deepseek-v4.1-flash，峰谷半价，拦截非空 previous_response_id）与 POST /v1/chat/completions（锁定 deepseek-flash，全天 1×），彻底禁用 Responses→Chat 自动桥接与 404 回退，交叉组合及其他路径/模型将被本地拦截。</span>
               </span>
               <span class="switch-toggle">
                 <input id="ds1214Only" type="checkbox">
@@ -846,15 +869,15 @@
             ⚠️ <b>仅 DS 1214 模式 (实验性) 已开启</b>：所有活跃端点已强制锁定双通道直透传（禁用自动桥接与回退）——① <b>OpenAI Responses</b>（<code>POST /v1/responses</code>）请用 <code>deepseek-v4.1-flash</code>（峰谷半价）；② <b>Chat Completions</b>（<code>POST /v1/chat/completions</code>）请用 <code>deepseek-flash</code>（全天 1×，默认思考）。交叉混用会落回 1017 权重，已本地拦截。
           </div>
           <div class="endpoint-box" id="singleEndpointBox">
-            API 端点：<span id="endpointPreview" style="color: #4ade80;">http://127.0.0.1:41900/v1</span>
+            顺序端点（多号轮询池）：<span id="endpointPreview" style="color: #4ade80;">http://127.0.0.1:41900/v1</span>
             <button id="copyEndpointBtn" type="button" class="ghost" style="padding: 2px 8px; margin-left: 8px; font-size: 11px;">复制端点</button>
             <button id="copyProviderGuideBtn" type="button" class="ghost" style="padding: 2px 8px; margin-left: 4px; font-size: 11px;">复制完整说明</button><br>
             API 密钥：<span style="color: #94a3b8;">留空即可（或填任意字符如 sk-local，真实 Key 由本地网关代注入）</span>
           </div>
-          <div class="endpoint-box" id="multiEndpointBox" style="display: none;">
+          <div class="endpoint-box" id="multiEndpointBox" style="display: none; margin-top: 6px;">
             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-              <span id="multiEndpointHeader" style="color:#7dd3fc;">多端点并发模式：主端口 :41900 已关闭，以下按账号顺序固定映射（严格锁定账号、不切号、独立限流）：</span>
-              <button id="copyMultiGuideBtn" type="button" class="ghost" style="padding: 2px 8px; font-size: 11px;">复制全部多端点说明</button>
+              <span id="multiEndpointHeader" style="color:#7dd3fc;">并发端点：按账号顺序固定映射（严格锁定账号、不切号、独立限流）：</span>
+              <button id="copyMultiGuideBtn" type="button" class="ghost" style="padding: 2px 8px; font-size: 11px;">复制全部端点说明</button>
             </div>
             <div id="multiEndpointList" class="multi-ep-list"></div>
             <div style="margin-top:6px;">API 密钥：<span style="color: #94a3b8;">每个端点均留空即可（或填任意字符如 sk-local，对应槽位真实 Key 由本地网关严格代注入）</span></div>
@@ -1011,12 +1034,13 @@
 <script>
 (function () {
   const ids = [
-    'studentId', 'password', 'baseUrl', 'gatewayPort', 'endpointMode', 'rpm', 'quotaStrategy', 'outboundKeywords', 'maxInputTokens',
+    'studentId', 'password', 'baseUrl', 'gatewayPort', 'rpm', 'quotaStrategy', 'outboundKeywords', 'maxInputTokens',
     'httpBind', 'socksBind', 'idleMinutes', 'startSeconds', 'proxyDomains', 'tunnelEnabled', 'directFirst'
   ];
   const $ = (id) => document.getElementById(id);
   const msg = $('msg');
   let activeLivePort = 0;
+  let activePrimaryPort = 0;
   let activeLivePorts = [];
   let cachedLiveEndpoints = [];
   let rawConfigFilePath = '';
@@ -1026,8 +1050,21 @@
   let cachedQuotaSnap = null;
   let quotaLoading = false;
   let lastQuotaFocusRefreshAt = 0;
+  function isSequentialEndpointEnabled() {
+    return Boolean($('sequentialEndpointEnabled') ? $('sequentialEndpointEnabled').checked : true);
+  }
+  function isConcurrentEndpointEnabled() {
+    return Boolean($('concurrentEndpointEnabled') && $('concurrentEndpointEnabled').checked);
+  }
+  function currentEndpointMode() {
+    const seq = isSequentialEndpointEnabled();
+    const con = isConcurrentEndpointEnabled();
+    if (seq && con) return 'both';
+    if (con) return 'multi';
+    return 'single';
+  }
   function isMultiEndpointMode() {
-    return Boolean($('endpointMode') && $('endpointMode').value === 'multi');
+    return isConcurrentEndpointEnabled();
   }
   function isDs1214OnlyEnabled() {
     return Boolean($('ds1214Only') && $('ds1214Only').checked);
@@ -1292,7 +1329,7 @@
   }
 
   function isAutoPriorityEnabled() {
-    if (isMultiEndpointMode()) return false;
+    if (!isSequentialEndpointEnabled()) return false;
     return Boolean($('autoPriorityByReset') && $('autoPriorityByReset').checked);
   }
 
@@ -1393,11 +1430,22 @@
   }
 
   function updateApiPoolRanks() {
-    const multiMode = isMultiEndpointMode();
-    const autoMode = !multiMode && isAutoPriorityEnabled();
+    const seqOn = isSequentialEndpointEnabled();
+    const conOn = isConcurrentEndpointEnabled();
+    const autoMode = seqOn && isAutoPriorityEnabled();
     const basePort = currentBaseGatewayPort();
     const policyNote = $('multiModePolicyNote');
-    if (policyNote) policyNote.classList.toggle('show', multiMode);
+    if (policyNote) {
+      if (conOn && !seqOn) {
+        policyNote.textContent = '🔒 当前仅开启「并发端点」（顺序主端口已关闭）：以下顺序池调度/自动优先级/RPM 分流选项暂不生效，每个并发端口严格锁定对应账号（不切号、不分流、每账号独立限流）。';
+        policyNote.classList.add('show');
+      } else if (conOn && seqOn) {
+        policyNote.textContent = 'ℹ️ 当前同时开启「顺序 + 并发」：以下策略对顺序主端口 (:' + basePort + ') 生效；并发槽位端口 (:' + (basePort + 1) + '+) 始终严格锁定对应账号、独立限流。';
+        policyNote.classList.add('show');
+      } else {
+        policyNote.classList.remove('show');
+      }
+    }
     const preview = autoMode ? computeAutoPriorityPreview() : null;
     renderAutoOrderBanner(preview);
     const listEl = $('apiPoolList');
@@ -1408,26 +1456,23 @@
       const manualRank = Number(groupEl.getAttribute('data-manual-rank')) || 1;
       const item = apiPoolState.find((x) => x && x.id === keyId);
       groupEl.innerHTML = '';
-      if (multiMode) {
-        const rank = document.createElement('span');
-        rank.className = 'api-rank';
-        rank.textContent = '#' + manualRank;
-        groupEl.appendChild(rank);
+      const appendPortBadge = () => {
+        if (!conOn) return;
         const mappedPort = basePort + manualRank;
         const portBadge = document.createElement('span');
         portBadge.className = 'api-rank slot-port';
         portBadge.textContent = mappedPort <= 65535 ? (':' + mappedPort) : '端口超限';
         portBadge.title = item && item.enabled === false
-          ? ('固定槽位端口 :' + mappedPort + '（当前账号已停用，保存后不监听此端口）')
-          : ('多端点模式固定映射到 127.0.0.1:' + mappedPort + '（严格锁定此账号）');
+          ? ('并发槽位端口 :' + mappedPort + '（当前账号已停用，保存后不监听此端口）')
+          : ('并发端点固定映射到 127.0.0.1:' + mappedPort + '（严格锁定此账号）');
         groupEl.appendChild(portBadge);
-        return;
-      }
+      };
       if (!autoMode) {
         const rank = document.createElement('span');
         rank.className = 'api-rank';
         rank.textContent = '#' + manualRank;
         groupEl.appendChild(rank);
+        appendPortBadge();
         return;
       }
       const effRank = preview && preview.rankById ? preview.rankById.get(keyId) : null;
@@ -1435,7 +1480,7 @@
         const autoBadge = document.createElement('span');
         autoBadge.className = 'api-rank auto';
         autoBadge.textContent = '自动#' + effRank;
-        autoBadge.title = '按周期重置时间自动编排后的生效优先级';
+        autoBadge.title = '按周期重置时间自动编排后的生效优先级（作用于顺序端点）';
         groupEl.appendChild(autoBadge);
       } else {
         const offBadge = document.createElement('span');
@@ -1448,6 +1493,7 @@
       frozenBadge.textContent = '🔒#' + manualRank;
       frozenBadge.title = '已冻结的手动顺序（关闭自动优先级模式后恢复）';
       groupEl.appendChild(frozenBadge);
+      appendPortBadge();
     });
   }
 
@@ -1695,36 +1741,48 @@
 
   function currentEndpointUrl() {
     const basePort = currentBaseGatewayPort();
-    if (isMultiEndpointMode()) {
+    if (!isSequentialEndpointEnabled() && isConcurrentEndpointEnabled()) {
       const firstPort = activeLivePorts[0] || (basePort + 1);
       return 'http://127.0.0.1:' + firstPort + '/v1';
     }
-    const port = activeLivePort || basePort || 41900;
+    const port = activePrimaryPort || basePort || 41900;
     return 'http://127.0.0.1:' + port + '/v1';
   }
 
   function updateEndpointPreview() {
-    const multi = isMultiEndpointMode();
+    const seqOn = isSequentialEndpointEnabled();
+    const conOn = isConcurrentEndpointEnabled();
+    const mode = currentEndpointMode();
     const dsOnly = isDs1214OnlyEnabled();
     const basePort = currentBaseGatewayPort();
+    const seqPort = activePrimaryPort || basePort;
+
+    if ($('seqSwitchTitle')) $('seqSwitchTitle').textContent = '顺序端点（主端口 :' + basePort + '）';
+    if ($('conSwitchTitle')) $('conSwitchTitle').textContent = '并发端点（槽位端口 :' + (basePort + 1) + '+）';
 
     const ep = $('endpointPreview');
-    if (ep) ep.textContent = currentEndpointUrl();
+    if (ep) ep.textContent = 'http://127.0.0.1:' + seqPort + '/v1';
 
     const badge = $('modeBadge');
     if (badge) {
-      if (multi && dsOnly) {
+      if (mode === 'both' && dsOnly) {
         badge.className = 'badge warn';
-        badge.textContent = '多端点 · 仅 DS 1214 (实验性)';
-      } else if (multi) {
+        badge.textContent = '顺序+并发 · 仅 DS 1214 (实验性)';
+      } else if (mode === 'both') {
         badge.className = 'badge info';
-        badge.textContent = '多端点并发 (:' + (basePort + 1) + '+)';
+        badge.textContent = '顺序+并发 (:' + seqPort + ' & :' + (basePort + 1) + '+)';
+      } else if (mode === 'multi' && dsOnly) {
+        badge.className = 'badge warn';
+        badge.textContent = '仅并发 · 仅 DS 1214 (实验性)';
+      } else if (mode === 'multi') {
+        badge.className = 'badge info';
+        badge.textContent = '仅并发 (:' + (basePort + 1) + '+)';
       } else if (dsOnly) {
         badge.className = 'badge warn';
-        badge.textContent = '单端点 · 仅 DS 1214 (实验性)';
+        badge.textContent = '顺序 · 仅 DS 1214 (实验性)';
       } else {
         badge.className = 'badge ok';
-        badge.textContent = '单端点轮询';
+        badge.textContent = '顺序端点 (:' + seqPort + ')';
       }
     }
 
@@ -1749,13 +1807,15 @@
 
     const singleBox = $('singleEndpointBox');
     const multiBox = $('multiEndpointBox');
-    if (singleBox) singleBox.style.display = multi ? 'none' : 'block';
-    if (multiBox) multiBox.style.display = multi ? 'block' : 'none';
-    if (!multi) return;
+    if (singleBox) singleBox.style.display = seqOn ? 'block' : 'none';
+    if (multiBox) multiBox.style.display = conOn ? 'block' : 'none';
+    if (!conOn) return;
 
     const headerEl = $('multiEndpointHeader');
     if (headerEl) {
-      headerEl.textContent = '多端点并发模式：主端口 :' + basePort + ' 已关闭，以下按账号顺序固定映射（严格锁定账号、不切号、独立限流）：';
+      headerEl.textContent = seqOn
+        ? ('并发端点（与顺序主端口 :' + seqPort + ' 同时开启）：以下按账号顺序固定映射（严格锁定账号、不切号、独立限流）：')
+        : ('并发端点（顺序主端口 :' + basePort + ' 已关闭）：以下按账号顺序固定映射（严格锁定账号、不切号、独立限流）：');
     }
     const listEl = $('multiEndpointList');
     if (!listEl) return;
@@ -2156,8 +2216,19 @@
         if (id === 'tunnelEnabled') { el.value = view.tunnelEnabled ? 'true' : 'false'; continue; }
         if (id === 'directFirst') { el.value = view.directFirst !== false ? 'true' : 'false'; continue; }
         if (id === 'quotaStrategy') { el.value = view.quotaStrategy === 'priority' ? 'priority' : 'daily_first'; continue; }
-        if (id === 'endpointMode') { el.value = view.endpointMode === 'multi' ? 'multi' : 'single'; continue; }
         el.value = view[id] === undefined || view[id] === null ? '' : view[id];
+      }
+      const viewSeq = view.sequentialEndpointEnabled !== undefined
+        ? Boolean(view.sequentialEndpointEnabled)
+        : (view.endpointMode !== 'multi');
+      const viewCon = view.concurrentEndpointEnabled !== undefined
+        ? Boolean(view.concurrentEndpointEnabled)
+        : (view.endpointMode === 'multi' || view.endpointMode === 'both');
+      if ($('sequentialEndpointEnabled')) {
+        $('sequentialEndpointEnabled').checked = viewSeq || !viewCon;
+      }
+      if ($('concurrentEndpointEnabled')) {
+        $('concurrentEndpointEnabled').checked = viewCon;
       }
       if ($('ds1214Only')) {
         $('ds1214Only').checked = Boolean(view.ds1214Only);
@@ -2174,6 +2245,7 @@
         cachedQuotaSnap = { running: false };
       }
       activeLivePort = Number((snap && snap.port) || view.livePort) || 0;
+      activePrimaryPort = Number((snap && snap.primaryPort) || view.primaryPort) || 0;
       activeLivePorts = (snap && Array.isArray(snap.ports))
         ? snap.ports
         : (Array.isArray(view.livePorts) ? view.livePorts : (activeLivePort ? [activeLivePort] : []));
@@ -2231,6 +2303,11 @@
       if (el.value === '') continue;
       payload[id] = el.value;
     }
+    const seqEnabled = isSequentialEndpointEnabled();
+    const conEnabled = isConcurrentEndpointEnabled();
+    payload.sequentialEndpointEnabled = seqEnabled;
+    payload.concurrentEndpointEnabled = conEnabled;
+    payload.endpointMode = currentEndpointMode();
     if ($('ds1214Only')) {
       payload.ds1214Only = Boolean($('ds1214Only').checked);
     }
@@ -2260,22 +2337,33 @@
         return;
       }
       if (result.port) activeLivePort = Number(result.port) || activeLivePort;
+      if (result.primaryPort !== undefined) activePrimaryPort = Number(result.primaryPort) || 0;
       if (Array.isArray(result.ports)) activeLivePorts = result.ports;
       if (Array.isArray(result.endpoints)) cachedLiveEndpoints = result.endpoints;
       const lines = ['✓ 已保存到 ' + result.file];
       if (result.changed && result.changed.length) lines.push('更新字段：' + result.changed.join(', '));
-      if (result.mode === 'multi') {
+      if (result.mode === 'both') {
+        const seqP = result.primaryPort || result.port || currentBaseGatewayPort();
+        const conPorts = (Array.isArray(result.ports) ? result.ports : []).filter((p) => p !== seqP);
+        const conText = conPorts.length > 0 ? conPorts.map((p) => ':' + p).join(', ') : '无活跃并发槽位';
+        const summary = '顺序 http://127.0.0.1:' + seqP + '/v1 · 并发 [' + conText + ']';
+        lines.push(result.listenersReconciled
+          ? ('端点监听已热协调为「顺序+并发双开」（保持隧道与额度缓存）：' + summary)
+          : (result.hotReloaded
+            ? ('配置已热生效（保持顺序+并发监听与隧道连接）：' + summary)
+            : ('顺序+并发守护网关已就绪：' + summary)));
+      } else if (result.mode === 'multi') {
         const portListText = (Array.isArray(result.ports) && result.ports.length > 0)
           ? result.ports.map((p) => 'http://127.0.0.1:' + p + '/v1').join(' · ')
           : '当前无活跃监听端口（请启用至少 1 个带 API Key 的账号）';
         lines.push(result.listenersReconciled
-          ? ('多端点监听已热协调（主端口已关闭，保持隧道与额度缓存）：' + portListText)
+          ? ('端点监听已热协调为「仅并发」（顺序主端口已关闭，保持隧道与额度缓存）：' + portListText)
           : (result.hotReloaded
-            ? ('配置已热生效（保持多端点监听与隧道连接）：' + portListText)
-            : ('多端点守护网关已就绪：' + portListText)));
+            ? ('配置已热生效（保持并发监听与隧道连接）：' + portListText)
+            : ('并发守护网关已就绪：' + portListText)));
       } else if (result.port) {
         lines.push(result.listenersReconciled
-          ? ('端点监听已热协调为单端点（保持隧道与额度缓存）：http://127.0.0.1:' + result.port + '/v1')
+          ? ('端点监听已热协调为「顺序端点」（保持隧道与额度缓存）：http://127.0.0.1:' + result.port + '/v1')
           : (result.hotReloaded
             ? ('配置已热生效（保持当前网关与隧道连接）：http://127.0.0.1:' + result.port + '/v1')
             : ('守护网关已就绪：http://127.0.0.1:' + result.port + '/v1')));
@@ -2308,6 +2396,7 @@
       if (cachedConfigView) updateAuthCard(cachedConfigView, snap);
       if (!snap || snap.running !== true) { show('守护网关当前未运行', 'err'); return; }
       activeLivePort = Number(snap.port) || activeLivePort;
+      activePrimaryPort = Number(snap.primaryPort) || 0;
       if (Array.isArray(snap.ports)) activeLivePorts = snap.ports;
       if (Array.isArray(snap.endpoints)) cachedLiveEndpoints = snap.endpoints;
       updateEndpointPreview();
@@ -2321,10 +2410,12 @@
       const quotaLine = qs && qs.knownKeys > 0
         ? ('算力余量：总 ' + formatPoints(qs.totalRemainingPoints) + '（周期 ' + formatPoints(qs.dailyRemainingPoints) + '/' + formatPoints(qs.dailyMaxPoints) + ' · 临时 ' + formatPoints(qs.walletBalancePoints) + '）')
         : '';
-      const endpointLine = snap.endpointMode === 'multi'
-        ? ('多端点监听（主端口 :' + (snap.configuredPort || 41900) + ' 已关闭）：' + ((snap.ports && snap.ports.length) ? snap.ports.map((p) => '127.0.0.1:' + p).join(', ') : '无活跃端口') + ' · 限流 ' + rpmSummary)
-        : ('守护网关监听：http://127.0.0.1:' + snap.port + '/v1 · 限流 ' + rpmSummary);
-      const ds = snap.ds1214 || {};
+      const conPortsOnly = (Array.isArray(snap.ports) ? snap.ports : []).filter((p) => p !== snap.primaryPort);
+      const endpointLine = snap.endpointMode === 'both'
+        ? ('顺序+并发双开：顺序 http://127.0.0.1:' + (snap.primaryPort || snap.port) + '/v1 · 并发 ' + (conPortsOnly.length ? conPortsOnly.map((p) => ':' + p).join(', ') : '无活跃端口') + ' · 限流 ' + rpmSummary)
+        : (snap.endpointMode === 'multi'
+          ? ('仅并发监听（顺序主端口 :' + (snap.configuredPort || 41900) + ' 已关闭）：' + ((snap.ports && snap.ports.length) ? snap.ports.map((p) => '127.0.0.1:' + p).join(', ') : '无活跃端口') + ' · 限流 ' + rpmSummary)
+          : ('顺序端点监听：http://127.0.0.1:' + snap.port + '/v1 · 限流 ' + rpmSummary));
       const dsLine = snap.ds1214Only
         ? ('仅 DS 1214 模式 (实验性)：已开启（deepseek-v4.1-flash×Responses + deepseek-flash×Chat · 放行 ' + (ds.forwarded || 0) + ' / 拦截 ' + (ds.blocked || 0) + '）')
         : '';
@@ -2548,20 +2639,36 @@
   $('refreshRuntimeBtn').addEventListener('click', refreshEngine);
   $('gatewayPort').addEventListener('input', () => {
     activeLivePort = 0;
+    activePrimaryPort = 0;
     updateApiPoolRanks();
     updateEndpointPreview();
   });
-  if ($('endpointMode')) {
-    $('endpointMode').addEventListener('change', () => {
-      renderApiPool();
-      updateEndpointPreview();
-      show(
-        isMultiEndpointMode()
-          ? '已预览「多端点并发模式」：主端口将关闭，按账号顺序固定映射到 :' + (currentBaseGatewayPort() + 1) + '+（严格锁定账号），点击保存后热协调监听生效。'
-          : '已预览「单端点轮询模式」：仅监听主端口 :' + currentBaseGatewayPort() + '，点击保存后热协调监听生效。',
-        'ok'
-      );
-    });
+  function handleEndpointSwitchChange(changedEl) {
+    const seqEl = $('sequentialEndpointEnabled');
+    const conEl = $('concurrentEndpointEnabled');
+    if (seqEl && conEl && !seqEl.checked && !conEl.checked) {
+      if (changedEl) changedEl.checked = true;
+      else seqEl.checked = true;
+      show('至少需要开启一个端点（「顺序」与「并发」开关不能同时关闭）。', 'err');
+      return;
+    }
+    renderApiPool();
+    updateEndpointPreview();
+    const basePort = currentBaseGatewayPort();
+    const mode = currentEndpointMode();
+    if (mode === 'both') {
+      show('已预览「顺序 + 并发双开」：顺序主端口 :' + basePort + ' 与并发槽位端口 :' + (basePort + 1) + '+ 同时监听，点击保存后热协调生效。', 'ok');
+    } else if (mode === 'multi') {
+      show('已预览「仅并发端点」：顺序主端口将关闭，按账号顺序固定映射到 :' + (basePort + 1) + '+（严格锁定账号），点击保存后热协调生效。', 'ok');
+    } else {
+      show('已预览「仅顺序端点」：仅监听主端口 :' + basePort + '（多号池自动调度），点击保存后热协调生效。', 'ok');
+    }
+  }
+  if ($('sequentialEndpointEnabled')) {
+    $('sequentialEndpointEnabled').addEventListener('change', () => handleEndpointSwitchChange($('sequentialEndpointEnabled')));
+  }
+  if ($('concurrentEndpointEnabled')) {
+    $('concurrentEndpointEnabled').addEventListener('change', () => handleEndpointSwitchChange($('concurrentEndpointEnabled')));
   }
   if ($('ds1214Only')) {
     $('ds1214Only').addEventListener('change', () => {
@@ -2575,18 +2682,22 @@
   }
 
   $('copyEndpointBtn').addEventListener('click', () => {
-    copyTextReliable(currentEndpointUrl(), $('copyEndpointBtn'), 'API 端点');
+    const seqPort = activePrimaryPort || currentBaseGatewayPort();
+    copyTextReliable('http://127.0.0.1:' + seqPort + '/v1', $('copyEndpointBtn'), '顺序端点');
   });
 
-  async function copyFullProviderGuide(btn) {
+  async function copyFullProviderGuide(btn, forceAllEndpoints) {
     try {
-      const payload = isMultiEndpointMode()
-        ? {}
-        : { port: activeLivePort || Number($('gatewayPort').value) || 41900 };
+      const wantAll = Boolean(forceAllEndpoints || isConcurrentEndpointEnabled());
+      const seqPort = activePrimaryPort || currentBaseGatewayPort();
+      const payload = wantAll ? {} : { port: seqPort };
       const res = await call('clipboard:provider-config', payload);
       if (res && res.ok) {
         flashButtonCopied(btn);
-        show('已复制完整兼容服务配置说明' + (isMultiEndpointMode() ? '（多端点全部槽位）' : ('（' + currentEndpointUrl() + '）')), 'ok');
+        const suffix = currentEndpointMode() === 'both'
+          ? '（顺序 + 并发全部端点）'
+          : (currentEndpointMode() === 'multi' ? '（并发端点全部槽位）' : ('（http://127.0.0.1:' + seqPort + '/v1）'));
+        show('已复制完整兼容服务配置说明' + suffix, 'ok');
         return;
       }
       await copyTextReliable((res && res.text) || currentEndpointUrl(), btn, '兼容服务说明');

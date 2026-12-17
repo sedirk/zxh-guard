@@ -19,7 +19,7 @@ const sanitize = require(path.join(root, 'lib/sanitize.js'));
 const { createPacer } = require(path.join(root, 'lib/rate-limit.js'));
 const retryLib = require(path.join(root, 'lib/retry.js'));
 const netIsolate = require(path.join(root, 'lib/net-isolate.js'));
-const { loadConfig } = require(path.join(root, 'lib/config.js'));
+const { loadConfig, resolveEndpointSwitches } = require(path.join(root, 'lib/config.js'));
 const transport = require(path.join(root, 'lib/transport.js'));
 const { TunnelManager } = require(path.join(root, 'lib/tunnel.js'));
 const { createGateway } = require(path.join(root, 'lib/gateway.js'));
@@ -167,6 +167,11 @@ function httpRequest({ port, path: p, method = 'GET', body = null, headers = {} 
 
 function baseConfig(overrides = {}) {
   const cfg = loadConfig({ packageRoot: root, logger: () => {} });
+  const switchInput = {};
+  if (overrides.sequentialEndpointEnabled !== undefined) switchInput.sequentialEndpointEnabled = overrides.sequentialEndpointEnabled;
+  if (overrides.concurrentEndpointEnabled !== undefined) switchInput.concurrentEndpointEnabled = overrides.concurrentEndpointEnabled;
+  if (overrides.endpointMode !== undefined) switchInput.endpointMode = overrides.endpointMode;
+  const resolvedSwitches = Object.keys(switchInput).length > 0 ? resolveEndpointSwitches(switchInput) : null;
   const next = {
     ...cfg,
     apiKey: 'test-key',
@@ -178,6 +183,11 @@ function baseConfig(overrides = {}) {
     probe: { timeoutMs: 3000, cacheMs: 0 },
     retry: { ...cfg.retry, minDelayMs: 200, maxDelayMs: 5000, emptyStreamRetries: 1, maxRetries: 2 },
     ...overrides,
+    ...(resolvedSwitches ? {
+      sequentialEndpointEnabled: resolvedSwitches.sequentialEndpointEnabled,
+      concurrentEndpointEnabled: resolvedSwitches.concurrentEndpointEnabled,
+      endpointMode: resolvedSwitches.endpointMode,
+    } : {}),
   };
   return next;
 }
@@ -3698,7 +3708,7 @@ async function main() {
       assert.strictEqual(hits.filter((h) => h.method === 'POST')[0].url, '/v1/chat/completions');
 
       // 7) 切换为 multi 模式，DS 1214 双通道对所有活跃端点同时强制生效且各端点严格锁定账号
-      currentCfg = { ...currentCfg, endpointMode: 'multi' };
+      currentCfg = { ...currentCfg, sequentialEndpointEnabled: false, concurrentEndpointEnabled: true, endpointMode: 'multi' };
       const rec = await gw.reconcileListeners();
       assert.deepStrictEqual(rec.ports, [42171, 42172]);
 
@@ -3749,9 +3759,46 @@ async function main() {
       assert.ok(snap.ds1214.pools.chat_reasoning >= 2);
       assert.ok(snap.ds1214.counters.cacheHits >= 4);
 
-      // 8) 检查面板 HTML 包含端点模式、双通道模型芯片与实验性 DS 1214 开关且内嵌脚本合法
+      // 8) 切换为 both 模式（顺序 + 并发同时开启），验证主端口与槽位端口同步强制执行 DS 1214 白名单
+      currentCfg = { ...currentCfg, sequentialEndpointEnabled: true, concurrentEndpointEnabled: true, endpointMode: 'both' };
+      const recBoth = await gw.reconcileListeners();
+      assert.strictEqual(recBoth.mode, 'both');
+      assert.deepStrictEqual(recBoth.ports, [42170, 42171, 42172]);
+      const bSeqBlocked = await httpRequest({
+        port: 42170,
+        method: 'POST',
+        path: '/v1/messages',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'hi' }] }),
+      });
+      assert.strictEqual(bSeqBlocked.status, 403, 'both 模式下顺序主端口同样强制拦截非白名单路径');
+      const bSeqOk = await httpRequest({
+        port: 42170,
+        method: 'POST',
+        path: '/v1/chat/completions',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'both-seq' }] }),
+      });
+      assert.strictEqual(bSeqOk.status, 200);
+      assert.strictEqual(bSeqOk.headers['x-zxh-ds1214-mode'], 'experimental');
+      assert.strictEqual(bSeqOk.headers['x-zxh-endpoint-mode'], undefined);
+      const bSlotOk = await httpRequest({
+        port: 42172,
+        method: 'POST',
+        path: '/v1/responses',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'deepseek-v4.1-flash', input: 'both-slot2' }),
+      });
+      assert.strictEqual(bSlotOk.status, 200);
+      assert.strictEqual(bSlotOk.headers['x-zxh-ds1214-mode'], 'experimental');
+      assert.strictEqual(bSlotOk.headers['x-zxh-endpoint-mode'], 'multi');
+      assert.strictEqual(bSlotOk.headers['x-zxh-account-slot'], '2');
+      assert.strictEqual(JSON.parse(bSlotOk.body).echo.auth, 'Bearer sk-ds-2');
+
+      // 9) 检查面板 HTML 包含顺序/并发双独立开关、双通道模型芯片与实验性 DS 1214 开关且内嵌脚本合法
       const html = fs.readFileSync(path.join(root, 'renderer/config.html'), 'utf8');
-      assert.ok(html.includes('id="endpointMode"'), 'config.html 应包含端点模式开关');
+      assert.ok(html.includes('id="sequentialEndpointEnabled"'), 'config.html 应包含顺序端点独立开关');
+      assert.ok(html.includes('id="concurrentEndpointEnabled"'), 'config.html 应包含并发端点独立开关');
       assert.ok(html.includes('id="ds1214Only"'), 'config.html 应包含 ds1214Only 开关');
       assert.ok(html.includes('仅 DS 1214 模式 (实验性)'), 'config.html 必须明确标注 DS 1214 模式为(实验性)');
       assert.ok(html.includes('data-model="deepseek-v4.1-flash"'), 'config.html 应包含 deepseek-v4.1-flash 芯片');
@@ -3762,6 +3809,323 @@ async function main() {
       new vm.Script(scriptMatch[1], { filename: 'renderer/config.html' });
     } finally {
       gw.close();
+      fakeUp.close();
+    }
+  });
+
+  await suite('v1.10.0 双独立端点开关 (顺序 + 并发): both 同时开启、主端口避让槽位、双关拦截/兜底与热协调切换', async () => {
+    const configAdmin = require(path.join(root, 'lib/config-admin.js'));
+    const isPortListening = (port) => new Promise((resolve) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port });
+      const done = (val) => { try { sock.destroy(); } catch {} resolve(val); };
+      sock.setTimeout(300);
+      sock.once('connect', () => done(true));
+      sock.once('error', () => done(false));
+      sock.once('timeout', () => done(false));
+    });
+    // 1) config.js 解析与兜底恢复
+    const cfgDir = tempDir('dual-switches-cfg');
+    const cfgPath = path.join(cfgDir, 'config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({}), 'utf8');
+    const defCfg = loadConfig({ packageRoot: root, dataPath: cfgDir, logger: () => {} });
+    assert.strictEqual(defCfg.sequentialEndpointEnabled, true);
+    assert.strictEqual(defCfg.concurrentEndpointEnabled, false);
+    assert.strictEqual(defCfg.endpointMode, 'single');
+
+    // 旧版仅配置 endpointMode: 'multi' / 'both' 兼容
+    fs.writeFileSync(cfgPath, JSON.stringify({ endpointMode: 'multi' }), 'utf8');
+    const legMulti = loadConfig({ packageRoot: root, dataPath: cfgDir, logger: () => {} });
+    assert.strictEqual(legMulti.sequentialEndpointEnabled, false);
+    assert.strictEqual(legMulti.concurrentEndpointEnabled, true);
+    assert.strictEqual(legMulti.endpointMode, 'multi');
+
+    fs.writeFileSync(cfgPath, JSON.stringify({ endpointMode: 'both' }), 'utf8');
+    const legBoth = loadConfig({ packageRoot: root, dataPath: cfgDir, logger: () => {} });
+    assert.strictEqual(legBoth.sequentialEndpointEnabled, true);
+    assert.strictEqual(legBoth.concurrentEndpointEnabled, true);
+    assert.strictEqual(legBoth.endpointMode, 'both');
+
+    // 手改 config.json 双关时自动兜底恢复开启顺序端点并记录告警
+    fs.writeFileSync(cfgPath, JSON.stringify({ sequentialEndpointEnabled: false, concurrentEndpointEnabled: false }), 'utf8');
+    const recovered = loadConfig({ packageRoot: root, dataPath: cfgDir, logger: () => {} });
+    assert.strictEqual(recovered.sequentialEndpointEnabled, true, '双关手改配置文件应自动恢复开启顺序端点');
+    assert.strictEqual(recovered.concurrentEndpointEnabled, false);
+    assert.strictEqual(recovered.endpointMode, 'single');
+    assert.ok((recovered.warnings || []).some((w) => w.includes('同时关闭') || w.includes('恢复开启')), '双关兜底恢复应写入 warnings 告警');
+
+    // 2) config-admin.js 校验：双关拦截、both 保存与回读、端口上限校验
+    const adminDir = tempDir('dual-switches-admin');
+    const writeBothOff = configAdmin.savePanel(
+      { packageRoot: root, dataPath: adminDir },
+      { sequentialEndpointEnabled: false, concurrentEndpointEnabled: false },
+    );
+    assert.strictEqual(writeBothOff.ok, false, 'config-admin 必须拦截顺序与并发同时关闭');
+    assert.ok((writeBothOff.errors || []).join(' ').includes('至少需要开启一个端点'));
+
+    const writeBothOn = configAdmin.savePanel(
+      { packageRoot: root, dataPath: adminDir },
+      {
+        sequentialEndpointEnabled: true,
+        concurrentEndpointEnabled: true,
+        apiKeys: [
+          { id: 'a1', label: 'A1', apiKey: 'sk-admin-1', enabled: true },
+          { id: 'a2', label: 'A2', apiKey: 'sk-admin-2', enabled: true },
+        ],
+      },
+    );
+    assert.strictEqual(writeBothOn.ok, true);
+    const panelBoth = configAdmin.readPanel({ packageRoot: root, dataPath: adminDir });
+    assert.strictEqual(panelBoth.sequentialEndpointEnabled, true);
+    assert.strictEqual(panelBoth.concurrentEndpointEnabled, true);
+    assert.strictEqual(panelBoth.endpointMode, 'both');
+
+    const writePortOverflow = configAdmin.savePanel(
+      { packageRoot: root, dataPath: adminDir },
+      { gatewayPort: 65534, concurrentEndpointEnabled: true },
+    );
+    assert.strictEqual(writePortOverflow.ok, false, '并发开启且槽位超 65535 必须拒绝保存');
+    // 3) gateway.js: both 模式同时监听主端口（顺序轮询+故障转移）与槽位端口（严格锁号）
+    const seenAuths = [];
+    let failSlot1Quota = false;
+    const fakeUp = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const auth = req.headers.authorization || '';
+        if (req.url === '/v1/models') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ object: 'list', data: [{ id: 'minimax-m4' }] }));
+          return;
+        }
+        if (req.url === '/v1/me') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            budget_max: 20,
+            budget_spent: 2,
+            wallet_balance: 5,
+            total_remaining: 23,
+            budget_reset_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+          }));
+          return;
+        }
+        seenAuths.push(auth);
+        if (failSlot1Quota && auth === 'Bearer sk-both-1') {
+          res.writeHead(429, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'insufficient_quota', message: 'slot1 exhausted' } }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'chatcmpl-both',
+          object: 'chat.completion',
+          choices: [{ index: 0, message: { role: 'assistant', content: `ok:${auth}` }, finish_reason: 'stop' }],
+        }));
+      });
+    });
+    await new Promise((resolve) => fakeUp.listen(0, '127.0.0.1', resolve));
+    const upPort = fakeUp.address().port;
+
+    const bothBase = 42190;
+    const cfgBoth = baseConfig({
+      baseUrl: `http://127.0.0.1:${upPort}/v1`,
+      gatewayPort: bothBase,
+      sequentialEndpointEnabled: true,
+      concurrentEndpointEnabled: true,
+      ds1214Only: false,
+      apiKeys: [
+        { id: 'b1', label: '号1', apiKey: 'sk-both-1', enabled: true, priority: 1 },
+        { id: 'b2', label: '号2停用', apiKey: 'sk-both-2', enabled: false, priority: 2 },
+        { id: 'b3', label: '号3', apiKey: 'sk-both-3', enabled: true, priority: 3 },
+      ],
+      rateLimit: { rpm: 10, windowMs: 3000, maxWaiters: 16 },
+      quota: { enabled: false, strategy: 'daily_first', autoPriorityByReset: true, overflowOnRpm: true, cacheMs: 60_000, timeoutMs: 2_000 },
+      tunnel: { ...baseConfig().tunnel, enabled: false, directFirst: true },
+    });
+    const gwBoth = createGateway({
+      getConfig: () => cfgBoth,
+      tunnel: { status: () => ({ state: 'stopped' }), ensureReady: async () => false },
+      log: () => {},
+    });
+    try {
+      const started = await gwBoth.listenConfigured();
+      assert.strictEqual(started.mode, 'both');
+      assert.strictEqual(started.primaryPort, bothBase);
+      assert.deepStrictEqual(started.ports, [bothBase, bothBase + 1, bothBase + 3]);
+      assert.strictEqual(await isPortListening(bothBase), true, 'both 模式主端口应监听');
+      assert.strictEqual(await isPortListening(bothBase + 1), true, 'both 模式槽位1应监听');
+      assert.strictEqual(await isPortListening(bothBase + 2), false, 'both 模式禁用槽位2不得监听');
+      assert.strictEqual(await isPortListening(bothBase + 3), true, 'both 模式槽位3应监听');
+
+      const snapBoth = gwBoth.statusSnapshot();
+      assert.strictEqual(snapBoth.endpointMode, 'both');
+      assert.strictEqual(snapBoth.sequentialEndpointEnabled, true);
+      assert.strictEqual(snapBoth.concurrentEndpointEnabled, true);
+      assert.strictEqual(snapBoth.apiPool.autoPriorityByResetEffective, true, 'both 模式顺序端点仍在运行，自动优先级策略应生效');
+      assert.strictEqual(snapBoth.apiPool.overflowOnRpmEffective, true, 'both 模式顺序端点仍在运行，RPM 分流策略应生效');
+      failSlot1Quota = true;
+      seenAuths.length = 0;
+      const slot1Res = await httpRequest({
+        port: bothBase + 1,
+        method: 'POST',
+        path: '/v1/chat/completions',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'minimax-m4', messages: [{ role: 'user', content: 'hi slot1' }] }),
+      });
+      assert.strictEqual(slot1Res.status, 429, 'both 模式下并发槽位1必须严格锁号返回 429');
+      assert.strictEqual(slot1Res.headers['x-zxh-endpoint-mode'], 'multi');
+      assert.strictEqual(slot1Res.headers['x-zxh-account-slot'], '1');
+      assert.deepStrictEqual(seenAuths, ['Bearer sk-both-1']);
+
+      seenAuths.length = 0;
+      const seqRes = await httpRequest({
+        port: bothBase,
+        method: 'POST',
+        path: '/v1/chat/completions',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'minimax-m4', messages: [{ role: 'user', content: 'hi seq' }] }),
+      });
+      assert.strictEqual(seqRes.status, 200, 'both 模式下顺序主端口应自动切号到号3成功返回 200');
+      assert.strictEqual(seqRes.headers['x-zxh-endpoint-mode'], undefined);
+      assert.ok(seenAuths.includes('Bearer sk-both-3'), '顺序主端口应使用备用号 sk-both-3');
+
+      seenAuths.length = 0;
+      const slot3Res = await httpRequest({
+        port: bothBase + 3,
+        method: 'POST',
+        path: '/v1/chat/completions',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'minimax-m4', messages: [{ role: 'user', content: 'hi slot3' }] }),
+      });
+      assert.strictEqual(slot3Res.status, 200);
+      assert.strictEqual(slot3Res.headers['x-zxh-endpoint-mode'], 'multi');
+      assert.strictEqual(slot3Res.headers['x-zxh-account-slot'], '3');
+      assert.deepStrictEqual(seenAuths, ['Bearer sk-both-3']);
+    } finally {
+      gwBoth.close();
+    }
+
+    // 4) both 模式下主端口被占用时，回退端口必须自动避让并发槽位端口（不抢占 +1/+2）
+    const fbBase = 42210;
+    const blocker = net.createServer();
+    await new Promise((resolve) => blocker.listen(fbBase, '127.0.0.1', resolve));
+    const cfgFallback = baseConfig({
+      baseUrl: `http://127.0.0.1:${upPort}/v1`,
+      gatewayPort: fbBase,
+      sequentialEndpointEnabled: true,
+      concurrentEndpointEnabled: true,
+      apiKeys: [
+        { id: 'f1', label: 'F1', apiKey: 'sk-both-1', enabled: true, priority: 1 },
+        { id: 'f2', label: 'F2', apiKey: 'sk-both-3', enabled: true, priority: 2 },
+      ],
+      tunnel: { ...baseConfig().tunnel, enabled: false, directFirst: true },
+    });
+    const gwFb = createGateway({
+      getConfig: () => cfgFallback,
+      tunnel: { status: () => ({ state: 'stopped' }), ensureReady: async () => false },
+      log: () => {},
+    });
+    try {
+      const startedFb = await gwFb.listenConfigured();
+      assert.strictEqual(startedFb.mode, 'both');
+      assert.strictEqual(startedFb.primaryPort, fbBase + 3, '主端口占用时回退必须跳过已预留槽位 +1/+2');
+      assert.deepStrictEqual(startedFb.ports, [fbBase + 3, fbBase + 1, fbBase + 2]);
+    } finally {
+      gwFb.close();
+      await new Promise((resolve) => blocker.close(resolve));
+    }
+
+    // 5) main.js 热协调：single -> both -> multi -> single 全链路无重启、保留缓存、浮卡与复制说明正确
+    failSlot1Quota = false;
+    const hotDir = tempDir('dual-switches-hot');
+    const hotPort = 42230;
+    fs.writeFileSync(path.join(hotDir, 'config.json'), JSON.stringify({
+      studentId: 'B200',
+      password: 'P2',
+      baseUrl: `http://127.0.0.1:${upPort}/v1`,
+      gatewayPort: hotPort,
+      sequentialEndpointEnabled: true,
+      concurrentEndpointEnabled: false,
+      ds1214Only: false,
+      apiKeys: [
+        { id: 'h1', label: '主号1', apiKey: 'sk-both-1', enabled: true },
+        { id: 'h2', label: '子号2', apiKey: 'sk-both-3', enabled: true },
+      ],
+      tunnel: { enabled: false, directFirst: true },
+      quota: { enabled: true, strategy: 'daily_first', cacheMs: 60_000, timeoutMs: 2_000 },
+    }), 'utf8');
+    delete require.cache[require.resolve(path.join(root, 'main.js'))];
+    const plugin = require(path.join(root, 'main.js'));
+    const prevPi = globalThis.pi;
+    globalThis.pi = {
+      plugin: { getDataPath: async () => hotDir },
+      commands: { register: () => {}, unregister: () => {} },
+      services: { register: () => {} },
+      ui: { showToast: async () => {} },
+      clipboard: { writeText: async () => {} },
+    };
+    try {
+      await plugin.onLoad();
+      const started = await plugin._internals.startService({ log: () => {} });
+      assert.strictEqual(started.mode, 'single');
+      const gwBefore = plugin._internals.gateway;
+      const qBefore = await plugin.onPanelInvoke('quota:refresh', {});
+      assert.strictEqual(qBefore.ok, true);
+      assert.strictEqual(qBefore.summary.knownKeys, 2);
+
+      // single -> both
+      const toBoth = await plugin.onPanelInvoke('config:write', {
+        sequentialEndpointEnabled: true,
+        concurrentEndpointEnabled: true,
+      });
+      assert.strictEqual(toBoth.ok, true);
+      assert.strictEqual(toBoth.listenersReconciled, true);
+      assert.strictEqual(toBoth.restarted, false);
+      assert.strictEqual(plugin._internals.gateway, gwBefore);
+      assert.strictEqual(toBoth.mode, 'both');
+      assert.deepStrictEqual(toBoth.ports, [hotPort, hotPort + 1, hotPort + 2]);
+      assert.strictEqual(await isPortListening(hotPort), true);
+      assert.strictEqual(await isPortListening(hotPort + 1), true);
+      assert.strictEqual(await isPortListening(hotPort + 2), true);
+
+      const cardsBoth = plugin.onContextCardItems({ id: 'zhixiaohang-guard-status', locale: 'zh-CN' });
+      assert.ok(cardsBoth.some((r) => r.id === 'gateway' && r.title.includes(`:${hotPort}`) && r.title.includes('顺序+并发')), 'both 模式浮卡应展示顺序+并发与主端口');
+      assert.ok(cardsBoth.some((r) => r.title.includes(`[:${hotPort + 1}]`)), 'both 模式浮卡逐号明细应标注映射槽位端口');
+      const guideBoth = plugin._internals.providerConfigText();
+      assert.ok(guideBoth.includes(`127.0.0.1:${hotPort}/v1`) && guideBoth.includes(`127.0.0.1:${hotPort + 1}/v1`) && guideBoth.includes(`127.0.0.1:${hotPort + 2}/v1`), 'both 模式复制说明应同时列出顺序主端口与全部并发槽位');
+
+      // 尝试双关应被 config:write 拦截
+      const rejectOff = await plugin.onPanelInvoke('config:write', {
+        sequentialEndpointEnabled: false,
+        concurrentEndpointEnabled: false,
+      });
+      assert.strictEqual(rejectOff.ok, false);
+
+      // both -> multi
+      const toMulti = await plugin.onPanelInvoke('config:write', {
+        sequentialEndpointEnabled: false,
+        concurrentEndpointEnabled: true,
+      });
+      assert.strictEqual(toMulti.ok, true);
+      assert.strictEqual(toMulti.mode, 'multi');
+      assert.deepStrictEqual(toMulti.ports, [hotPort + 1, hotPort + 2]);
+      assert.strictEqual(await isPortListening(hotPort), false);
+
+      // multi -> single
+      const toSingle = await plugin.onPanelInvoke('config:write', {
+        sequentialEndpointEnabled: true,
+        concurrentEndpointEnabled: false,
+      });
+      assert.strictEqual(toSingle.ok, true);
+      assert.strictEqual(toSingle.mode, 'single');
+      assert.deepStrictEqual(toSingle.ports, [hotPort]);
+      assert.strictEqual(await isPortListening(hotPort), true);
+      assert.strictEqual(await isPortListening(hotPort + 1), false);
+
+      const qFinal = await plugin.onPanelInvoke('quota:status', {});
+      assert.strictEqual(qFinal.summary.knownKeys, 2, '全链路热协调切换必须全程保留额度缓存');
+    } finally {
+      await plugin.onUnload();
+      globalThis.pi = prevPi;
       fakeUp.close();
     }
   });
