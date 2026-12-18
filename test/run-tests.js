@@ -1484,7 +1484,7 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.11.0');
+    assert.strictEqual(mf.version, '1.11.1');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
     assert.strictEqual(mf.contributes.views[0].scope, 'global');
@@ -4572,6 +4572,154 @@ async function main() {
     } finally {
       gw.close();
       wafUp.close();
+    }
+  });
+
+  await suite('v1.11.1: WAF 深度自修复（符号边界打散、JSON 转义模式、长上下文尾部优先、同段多触发、exactReplacements 兜底与多轮自愈）', async () => {
+    const wafLearn = require(path.join(root, 'lib/waf-learn.js'));
+    const sanitizeMod = require(path.join(root, 'lib/sanitize.js'));
+    const M = sanitizeMod.OUTBOUND_MARKER;
+
+    // 1) 符号组合零宽打散：必须同时打散词段和符号边界（${, <?, func(, ..），且 stripOutboundMarker 无损还原
+    for (const sample of ['${jndi:ldap://x}', 'eval(code)', '<?php echo 1;', '../etc/passwd', 'subprocess.Popen(cmd)']) {
+      const neut = sanitizeMod.neutralizeTextWithMarker(sample);
+      assert.notStrictEqual(neut, sample, `${sample} 应被零宽打散`);
+      assert.strictEqual(sanitizeMod.stripOutboundMarker(neut), sample, `${sample} 剥离 U+2060 后应无损还原`);
+    }
+    assert.ok(sanitizeMod.splitMatchedKeyword('${jndi:').includes(`$${M}{`), 'splitMatchedKeyword 应打散 ${ 符号边界');
+    assert.ok(sanitizeMod.splitMatchedKeyword('eval(').includes(`${M}(`), 'splitMatchedKeyword 应打散 func( 符号边界');
+    assert.ok(sanitizeMod.splitMatchedKeyword('<?php').includes(`<${M}?`), 'splitMatchedKeyword 应打散 <? 符号边界');
+
+    // 2) JSON 需转义字符关键词改写 + exactReplacements 保护协议字段与内联 Base64
+    const b64Inline = 'data:image/png;base64,iVBORw0KGgoTRIGGER_EXACT_DATA==';
+    const escPayload = Buffer.from(JSON.stringify({
+      model: 'TRIGGER_EXACT_DATA',
+      role: 'user',
+      input: `line1 "quoted"\nline2 TRIGGER_EXACT_DATA inline ${b64Inline}`,
+    }), 'utf8');
+    const escCfg = { outboundEnabled: true, outboundKeywords: ['"quoted"\nline2'] };
+    const escRes = sanitizeMod.rewriteOutboundPayload(escPayload, escCfg, {
+      exactReplacements: [{ find: 'TRIGGER_EXACT_DATA', replace: sanitizeMod.neutralizeTextWithMarker('TRIGGER_EXACT_DATA') }],
+    });
+    assert.ok(escRes.count >= 2, `应命中 JSON 转义关键词与 exactReplacements，实际 count=${escRes.count}`);
+    const escParsed = JSON.parse(escRes.body.toString('utf8'));
+    assert.strictEqual(escParsed.model, 'TRIGGER_EXACT_DATA', 'PROTECTED_VALUE_KEYS 中的 model 字段绝不可被 exactReplacements 改写');
+    assert.ok(escParsed.input.includes(b64Inline), '内联 data URI 绝不可被 exactReplacements 改写');
+    assert.strictEqual(
+      sanitizeMod.stripOutboundMarker(escParsed.input),
+      `line1 "quoted"\nline2 TRIGGER_EXACT_DATA inline ${b64Inline}`,
+      'JSON 转义关键词与 exactReplacements 改写后剥离 U+2060 应无损还原',
+    );
+
+    // 3) 长上下文（110 步 > 250KB）尾部优先快速定位：探针数应远低于旧版 48 上限
+    const longMsgs = [];
+    for (let i = 0; i < 109; i += 1) {
+      longMsgs.push({ role: i % 2 === 0 ? 'user' : 'assistant', content: `step-${i} ` + 'safe_history_padding_text_'.repeat(90) });
+    }
+    longMsgs.push({ role: 'user', content: 'latest tool output: const x = eval(userCode); done.' });
+    const longBody = Buffer.from(JSON.stringify({ model: 'deepseek-v4.1-flash', input: longMsgs }), 'utf8');
+    assert.ok(longBody.length > 250_000, '构造的长上下文应超过 250KB');
+    const tailResult = await wafLearn.learnWafTriggers({
+      bodyBuffer: longBody,
+      probeFn: async (txt) => ({ blocked: /eval\s*\(/i.test(txt), kind: 'waf-502', status: 502 }),
+    });
+    assert.strictEqual(tailResult.ok, true, '长上下文尾部触发应自学习成功');
+    assert.ok(tailResult.probes <= 25, `尾部优先定位应快速收敛（实测 probes=${tailResult.probes}，预期 <= 25）`);
+    assert.ok(tailResult.learnedPatterns.some((p) => /eval\(/i.test(p)), `应学到 eval( 规则，实际: ${JSON.stringify(tailResult.learnedPatterns)}`);
+
+    // 4) 同段多触发点（单条超长输出含两处不同符号敏感特征）：verifyBase 验证不应受后半部第二个触发词干扰
+    const multiSegBody = Buffer.from(JSON.stringify({
+      model: 'deepseek-v4.1-flash',
+      input: `${'a'.repeat(600)} ${'${jndi:ldap://a.test}'} ${'b'.repeat(2000)} subprocess.Popen(["ls"]) ${'c'.repeat(400)}`,
+    }), 'utf8');
+    const multiRes = await wafLearn.learnWafTriggers({
+      bodyBuffer: multiSegBody,
+      probeFn: async (txt) => {
+        const hitJndi = /\$\{jndi:/i.test(txt);
+        const hitPopen = /subprocess\.Popen\s*\(/i.test(txt);
+        return { blocked: hitJndi || hitPopen, kind: 'waf-html', status: 200 };
+      },
+    });
+    assert.strictEqual(multiRes.ok, true, '同段双触发点应全部识别绕过');
+    assert.strictEqual(multiRes.reason, 'learned_and_verified', `双触发点均应验证通过，实际 reason=${multiRes.reason}`);
+    const rewrittenMulti = sanitizeMod.rewriteOutboundPayload(multiSegBody, { outboundEnabled: true, outboundKeywords: [] }, {
+      extraKeywords: multiRes.learnedPatterns,
+      exactReplacements: multiRes.exactReplacements,
+    });
+    const rewrittenMultiText = rewrittenMulti.body.toString('utf8');
+    assert.ok(!/\$\{jndi:/i.test(rewrittenMultiText) && !/subprocess\.Popen\s*\(/i.test(rewrittenMultiText), '重发报文应同时消除两处触发点');
+
+    // 5) 网关端到端：无法提炼安全短词的组合句走 exactReplacements 窗口兜底且不污染 waf-learned.json + 单请求多轮自愈
+    const realWafHtml = '<html><head><title>访问禁止</title></head><body>检测到可疑访问，事件编号：2026121899990001</body></html>';
+    let stagedRound = 0;
+    const deepServer = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        const isProbe = req.headers.authorization === 'Bearer zxh-guard-waf-probe';
+        // 规则 A：纯停用词组合（仅靠安全词表过滤无法持久化，必须走 exactReplacements 窗口兜底）
+        if (raw.includes('the and for with that this from have not are but you all can model input stream messages content role')) {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', server: 'none' });
+          res.end(realWafHtml);
+          return;
+        }
+        // 规则 B：模拟超多独立触发词（故意超过单次 learnWafTriggers 的 maxRounds 或分阶段触发），验证网关外层多轮自修复
+        const multiTriggers = ['alpha_waf_1(', 'beta_waf_2(', 'gamma_waf_3(', 'delta_waf_4(', 'epsilon_waf_5(', 'zeta_waf_6(', 'eta_waf_7('];
+        if (multiTriggers.some((t) => raw.includes(t))) {
+          if (!isProbe) stagedRound += 1;
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', server: 'none' });
+          res.end(realWafHtml);
+          return;
+        }
+        if (isProbe) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'gateway.auth_failed', message: 'invalid token' } }));
+          return;
+        }
+        const parsed = raw ? JSON.parse(raw) : null;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, echo: parsed ? parsed.input : '' }));
+      });
+    });
+    await new Promise((resolve) => deepServer.listen(0, '127.0.0.1', resolve));
+    const deepUp = { port: deepServer.address().port, close: () => deepServer.close() };
+    const deepDataDir = tempDir('waf-deep-data');
+    const deepGw = createGateway({
+      getConfig: () => baseConfig({
+        baseUrl: `http://127.0.0.1:${deepUp.port}/v1`,
+        sanitize: { outboundEnabled: true, outboundKeywords: [], wafAutoLearn: true, wafMaxLearnedRules: 50 },
+      }),
+      dataPath: deepDataDir,
+      log: () => {},
+      tunnel: stubTunnel(false),
+    });
+    await deepGw.listen([0]);
+    const dPort = deepGw.stats.port;
+    try {
+      // 5a: 停用词长句触发 -> 必须靠 exactReplacements 透明恢复且不污染 wafRules
+      const stopPhrase = 'the and for with that this from have not are but you all can model input stream messages content role';
+      const rStop = await request(dPort, {
+        path: '/v1/responses',
+        body: { model: 'deepseek-v4.1-flash', input: `prefix ${stopPhrase} suffix` },
+      });
+      assert.strictEqual(rStop.status, 200, `停用词长句应通过 exactReplacements 透明自愈，实际 HTTP ${rStop.status}: ${rStop.text}`);
+      assert.strictEqual(JSON.parse(rStop.text).echo, `prefix ${stopPhrase} suffix`, '回包应无损剥离 U+2060');
+      assert.strictEqual(deepGw.wafRules.size(), 0, '窗口级 exactReplacements 兜底绝不可污染持久化词表 waf-learned.json');
+
+      // 5b: 单请求含 7 个独立触发词（> 单次 maxRounds=6）-> 外层多轮自修复应无缝跨 2 轮完成并透明返回 200
+      const sevenInput = 'call alpha_waf_1(1) beta_waf_2(2) gamma_waf_3(3) delta_waf_4(4) epsilon_waf_5(5) zeta_waf_6(6) eta_waf_7(7)';
+      const rSeven = await request(dPort, {
+        path: '/v1/responses',
+        body: { model: 'deepseek-v4.1-flash', input: sevenInput },
+      });
+      assert.strictEqual(rSeven.status, 200, `7 个独立触发词应经多轮自修复透明返回 200，实际 HTTP ${rSeven.status}: ${rSeven.text}`);
+      assert.strictEqual(JSON.parse(rSeven.text).echo, sevenInput, '多轮自修复后回包应无损还原');
+      assert.ok(stagedRound >= 2, `7 个触发词应触发至少 2 轮网关自修复，实际 stagedRound=${stagedRound}`);
+      assert.strictEqual(deepGw.stats.wafAutoRecovered, 2, '两次被拦截请求均应各计 1 次 wafAutoRecovered');
+    } finally {
+      deepGw.close();
+      deepUp.close();
     }
   });
 

@@ -1,5 +1,12 @@
 # 变更记录
 
+## 1.11.1
+
+- **校内 WAF 深度自修复加固（`lib/sanitize.js` + `lib/waf-learn.js` + `lib/gateway.js` + `test/run-tests.js`）**：
+  - **符号边界零宽打散与 JSON 转义模式修复（`lib/sanitize.js`）**：新增 `neutralizeTextWithMarker()` 并接入 `splitMatchedKeyword()`，除字母数字词段外同步打散常见 WAF 符号组合（`<?`、`<%`、`<!`、`</`、`${`、`$(`、`$_`、`..`、`/*`、`*/`、`--`、`||`、`&&`、`func(`），实测覆盖 `${jndi:`、`eval(`、`subprocess.Popen(` 等符号敏感规则；新增仅当次请求生效的 `exactReplacements` 窗口级替换，严格保护 `PROTECTED_VALUE_KEYS` 与独立/内联 `data:...;base64,...` 载荷；修复含引号/反斜杠/换行等 JSON 需转义字符的关键词被 `rawText` 快速拒绝跳过的缺陷。
+  - **长上下文尾部优先分组二分 + 同段多触发点验证修复（`lib/waf-learn.js`）**：重构分组定位为 `locateBlockedGroup()`（尾部优先 1 探针快检 + 倒序 60KB 分批 + 批内右侧优先二分 + 已验证安全组缓存跳过），避免 100+ 步长上下文在历史无害段烧光探针；默认预算提升至 `maxRounds=6 / maxProbes=96 / timeoutMs=12000` 并为验证阶段预留探针；修复边界二分 off-by-one，并将 Step 5 验证收敛至首触发前缀 `verifyBase = targetSeg.slice(0, end)`，彻底解决同段多触发点相互干扰误判失败的问题；无法提炼安全通用短词时自动回退为本次请求专用的 `exactReplacements` 窗口级零宽中和，保活长链路子 Agent 且不污染 `waf-learned.json`。
+  - **单请求多轮透明自修复（`lib/gateway.js`）**：`tryWafAutoRecover()` 接入 `exactReplacements` 与新预算，请求主循环 3 处 WAF 拦截捕获分支由单次尝试升级为最多 3 轮透明自修复（`MAX_WAF_RECOVER_ATTEMPTS = 3`），继续保持 0 Token 无效鉴权探针与流式/非流式回包无损剥离 `U+2060`。
+
 ## 1.11.0
 
 - **校内 WAF 精准识别、防误报加固与轻量自学习透明自愈（`lib/waf-learn.js` + `lib/sanitize.js` + `lib/gateway.js` + `lib/config.js` + `lib/config-admin.js` + `main.js` + `renderer/config.html`）**：
