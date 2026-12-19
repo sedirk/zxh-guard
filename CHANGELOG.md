@@ -1,5 +1,14 @@
 # 变更记录
 
+## 1.11.2
+
+- **隧道 `HTTP 403/483 text/html` 0-Token 基线探针分流与双路自愈 + 诊断日志增强（`lib/gateway.js` + `lib/waf-learn.js` + `lib/sanitize.js` + `test/run-tests.js`）**：
+  - **0-Token 极短基线探针分流（`lib/gateway.js`）**：当 `route=tunnel` 收到非 5xx 的 `HTTP 403/483` HTML/拦截页（含带有“访问被禁止 / 仅限校内访问”字样的 403 分支）时，不再直接返回 `502 ZHIXIAOHANG_OFF_CAMPUS` 耗尽客户端重试，而是先经同一隧道发 1 次无效鉴权头的极短 `"ok"`（或原方法 GET）0-Token 基线探针：
+    - 若基线返回 `HTTP 401/400/200` 非 HTML API 响应（证明隧道完全健康、系当前请求正文触发校内 WAF 403/483）→ 强制归类为 WAF 拦截并进入 `tryWafAutoRecover()` 透明二分打散自愈（且自学习探针同步识别该状态码 HTML 拦截页；关闭自学习或无法自愈时精准返回 `HTTP 403 ZHIXIAOHANG_WAF_BLOCKED`）；
+    - 若基线同样返回 `403/483` / HTML 拦截页或隧道网络错（证明该条 VPN 隧道会话/出口软失效）→ 标记隧道降级并通过并发单飞锁 `recoverTunnelRoute(..., { forceRestart: true })` 重启私有隧道并透明重试当次请求（每请求最多 1 次，防死循环）。
+  - **WAF 识别补齐（`lib/waf-learn.js`）**：扩展标题匹配覆盖 `访问被禁止` / `403 Forbidden`，并为不含校内认证提醒词的隧道 `HTTP 403 text/html` 增加 `suspected`（`tunnel-http403-html`）识别分支（含校内认证提醒词的 403/483 仍交由网关基线探针动态裁决）。
+  - **脱敏诊断摘要日志（`lib/sanitize.js` + `lib/gateway.js`）**：新增 `summarizeHtmlResponse()`，在 `sanitizedResponse()` 日志中安全记录上游 `Server` 头、HTML `<title>` 与白名单提取的提示句摘要（绝不回显任意私有正文），便于第一时间定位拦截来源。
+
 ## 1.11.1
 
 - **校内 WAF 深度自修复加固（`lib/sanitize.js` + `lib/waf-learn.js` + `lib/gateway.js` + `test/run-tests.js`）**：

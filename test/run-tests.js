@@ -1484,7 +1484,7 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.11.1');
+    assert.strictEqual(mf.version, '1.11.2');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
     assert.strictEqual(mf.contributes.views[0].scope, 'global');
@@ -4720,6 +4720,234 @@ async function main() {
     } finally {
       deepGw.close();
       deepUp.close();
+    }
+  });
+
+  await suite('隧道 HTTP 403/483 HTML 0-Token 基线探针分流（WAF 自愈 vs 隧道单飞重建）与诊断日志摘要', async () => {
+    const wafLearn = require(path.join(root, 'lib/waf-learn.js'));
+    const sanitizeMod = require(path.join(root, 'lib/sanitize.js'));
+    const cfgDefaults = loadConfig({ packageRoot: root, dataPath: tempDir('triage-cfg'), logger: () => {} });
+
+    const campus403Html = '<!DOCTYPE html><html><head><title>访问被禁止</title><style>p{color:#666}</style></head><body><p>访问被禁止</p><p>当前系统仅限校内访问，校外请通过登录校综合服务门户或VPN系统进行访问。</p></body></html>';
+    const plain403Html = '<html><head><title>403 Forbidden</title></head><body><p>Access Denied by security rule</p></body></html>';
+
+    // 1) summarizeHtmlResponse 脱敏摘要提取
+    const summary = sanitizeMod.summarizeHtmlResponse(campus403Html, {
+      headers: { Server: 'none' },
+      sanitizeConfig: cfgDefaults.sanitize,
+    });
+    assert.strictEqual(summary.server, 'none', '应提取上游 Server 头');
+    assert.strictEqual(summary.title, '访问被禁止', '应提取 HTML <title>');
+    assert.ok(summary.snippet.includes('当前系统仅限校内访问'), `应提取提示句摘要，实际: ${summary.snippet}`);
+
+    // 2) detectWafBlock：不含认证提醒词的 403 页面可识别，含认证提醒词仍交由网关基线探针裁决
+    const hitPlain403 = wafLearn.detectWafBlock({
+      status: 403,
+      contentType: 'text/html; charset=utf-8',
+      headers: { server: 'none', 'content-type': 'text/html; charset=utf-8' },
+      bodyText: plain403Html,
+      routeKind: 'tunnel',
+      sanitizeConfig: cfgDefaults.sanitize,
+    });
+    assert.ok(hitPlain403 && hitPlain403.kind === 'waf-html' && hitPlain403.confidence === 'high', '403 Forbidden 无认证词应判高置信 WAF');
+
+    const hitGeneric403 = wafLearn.detectWafBlock({
+      status: 403,
+      contentType: 'text/html',
+      headers: { 'content-type': 'text/html' },
+      bodyText: '<html><body>Blocked</body></html>',
+      routeKind: 'tunnel',
+      sanitizeConfig: cfgDefaults.sanitize,
+    });
+    assert.ok(hitGeneric403 && hitGeneric403.kind === 'waf-403' && hitGeneric403.confidence === 'suspected', '隧道 403 HTML 兜底应标为 suspected');
+
+    assert.strictEqual(
+      wafLearn.detectWafBlock({
+        status: 403,
+        contentType: 'text/html; charset=utf-8',
+        headers: { server: 'none', 'content-type': 'text/html; charset=utf-8' },
+        bodyText: campus403Html,
+        routeKind: 'tunnel',
+        sanitizeConfig: cfgDefaults.sanitize,
+      }),
+      null,
+      '含“仅限校内访问”提示词的 403 HTML 必须返回 null，交由网关 0-Token 基线探针动态裁决',
+    );
+
+    // 3) 网关端到端 Case A：隧道健康 + 正文触发带“仅限校内访问”词样的 HTTP 403 HTML -> 基线 "ok" 返回 401 -> 归类 WAF 并透明自愈
+    const proxyA = net.createServer((s) => s.on('error', () => {}));
+    await new Promise((r) => proxyA.listen(0, '127.0.0.1', r));
+    const proxyBindA = `127.0.0.1:${proxyA.address().port}`;
+    const upA = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        const isProbe = req.headers.authorization === 'Bearer zxh-guard-waf-probe';
+        if (raw.includes('forbidden_403_probe(')) {
+          res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', server: 'none' });
+          res.end(campus403Html);
+          return;
+        }
+        if (isProbe) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'gateway.auth_failed', message: 'invalid token' } }));
+          return;
+        }
+        const parsed = raw ? JSON.parse(raw) : null;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, echo: parsed ? parsed.input : '' }));
+      });
+    });
+    await new Promise((r) => upA.listen(0, '127.0.0.1', r));
+    const upPortA = upA.address().port;
+    const origSendA = transport.sendUpstream;
+    let stopCallsA = 0;
+    let autoLearnA = true;
+    const fakeTunnelA = {
+      external: false,
+      ready: () => true,
+      isHealthy: () => true,
+      touch: () => {},
+      invalidate: () => {},
+      markDegraded: () => {},
+      stop: async () => { stopCallsA += 1; return true; },
+      ensureReady: async () => true,
+      status: () => ({ state: 'ready', pid: 9001, httpBind: proxyBindA, lastError: '', hint: '', degraded: false }),
+    };
+    const logsA = [];
+    const gwA = createGateway({
+      getConfig: () => baseConfig({
+        baseUrl: `http://127.0.0.1:${upPortA}/v1`,
+        tunnel: { ...baseConfig().tunnel, enabled: true, directFirst: false, httpBind: proxyBindA },
+        sanitize: { outboundEnabled: true, outboundKeywords: [], wafAutoLearn: autoLearnA, wafMaxLearnedRules: 50 },
+      }),
+      dataPath: tempDir('triage-waf-data'),
+      tunnel: fakeTunnelA,
+      log: (m) => logsA.push(String(m)),
+    });
+    transport.sendUpstream = async (opts) => origSendA({ ...opts, agent: undefined });
+    await gwA.listen([0]);
+    try {
+      const rOk = await request(gwA.stats.port, {
+        path: '/v1/responses',
+        body: { model: 'deepseek-v4.1-flash', input: 'run forbidden_403_probe(1) now' },
+      });
+      assert.strictEqual(rOk.status, 200, `隧道健康时 403 HTML 应经基线分流进入 WAF 自愈，实际 HTTP ${rOk.status}: ${rOk.text}`);
+      assert.strictEqual(JSON.parse(rOk.text).echo, 'run forbidden_403_probe(1) now', '自愈后回包应无损剥离 U+2060');
+      assert.strictEqual(stopCallsA, 0, '隧道健康时绝不应重启隧道');
+      assert.strictEqual(gwA.stats.wafAutoRecovered, 1, '应计 1 次 wafAutoRecovered');
+
+      // 关闭自学习并清空词表 -> 仍应返回精准 HTTP 403 ZHIXIAOHANG_WAF_BLOCKED，不再误报 OFF_CAMPUS
+      gwA.wafRules.clear();
+      autoLearnA = false;
+      const rBlk = await request(gwA.stats.port, {
+        path: '/v1/responses',
+        body: { model: 'deepseek-v4.1-flash', input: 'run forbidden_403_probe(2) now' },
+      });
+      assert.strictEqual(rBlk.status, 403, `关闭自学习时应返回 403，实际 ${rBlk.status}: ${rBlk.text}`);
+      assert.strictEqual(JSON.parse(rBlk.text).error.code, 'ZHIXIAOHANG_WAF_BLOCKED', '基线通过时应精准报 WAF 拦截而非 OFF_CAMPUS');
+      assert.strictEqual(stopCallsA, 0, '基线通过时绝不应重启隧道');
+    } finally {
+      transport.sendUpstream = origSendA;
+      gwA.close();
+      proxyA.close();
+      upA.close();
+    }
+
+    // 4) 网关端到端 Case B：隧道会话软失效（原请求与 "ok" 基线探针均返 HTTP 403 HTML）-> 单飞重启隧道并透明重试成功；重建后仍 483 则输出诊断摘要日志且不死循环
+    const proxyB = net.createServer((s) => s.on('error', () => {}));
+    await new Promise((r) => proxyB.listen(0, '127.0.0.1', r));
+    const proxyBindB = `127.0.0.1:${proxyB.address().port}`;
+    let tunnelHealthyAfterRestart = false;
+    let alwaysBlock483 = false;
+    const upB = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        if (alwaysBlock483) {
+          res.writeHead(483, { 'content-type': 'text/html; charset=utf-8', server: 'none' });
+          res.end(campus403Html);
+          return;
+        }
+        if (!tunnelHealthyAfterRestart) {
+          res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', server: 'none' });
+          res.end(campus403Html);
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, recoveredByTunnelRestart: true }));
+      });
+    });
+    await new Promise((r) => upB.listen(0, '127.0.0.1', r));
+    const upPortB = upB.address().port;
+    const origSendB = transport.sendUpstream;
+    let stopCallsB = 0;
+    let degradedCallsB = 0;
+    let stoppedB = false;
+    const fakeTunnelB = {
+      external: false,
+      ready: () => true,
+      isHealthy: () => tunnelHealthyAfterRestart || degradedCallsB === 0,
+      touch: () => {},
+      invalidate: () => {},
+      markDegraded: () => { degradedCallsB += 1; },
+      stop: async () => {
+        stopCallsB += 1;
+        stoppedB = true;
+        return true;
+      },
+      ensureReady: async () => {
+        if (stoppedB) {
+          stoppedB = false;
+          if (!alwaysBlock483) tunnelHealthyAfterRestart = true;
+        }
+        return true;
+      },
+      status: () => ({ state: 'ready', pid: 9002, httpBind: proxyBindB, lastError: '', hint: '', degraded: false }),
+    };
+    const logsB = [];
+    const gwB = createGateway({
+      getConfig: () => baseConfig({
+        baseUrl: `http://127.0.0.1:${upPortB}/v1`,
+        tunnel: { ...baseConfig().tunnel, enabled: true, directFirst: false, httpBind: proxyBindB },
+      }),
+      dataPath: tempDir('triage-tunnel-data'),
+      tunnel: fakeTunnelB,
+      log: (m) => logsB.push(String(m)),
+    });
+    transport.sendUpstream = async (opts) => origSendB({ ...opts, agent: undefined });
+    await gwB.listen([0]);
+    try {
+      const rRec = await request(gwB.stats.port, {
+        path: '/v1/responses',
+        body: { model: 'deepseek-v4.1-flash', input: 'hello after soft tunnel drift' },
+      });
+      assert.strictEqual(rRec.status, 200, `隧道软失效经基线探针确认后应单飞重启并透明返回 200，实际 HTTP ${rRec.status}: ${rRec.text}`);
+      assert.strictEqual(JSON.parse(rRec.text).recoveredByTunnelRestart, true);
+      assert.strictEqual(degradedCallsB, 1, '应标记隧道降级 1 次');
+      assert.strictEqual(stopCallsB, 1, '应重启隧道 1 次');
+      assert.strictEqual(gwB.stats.tunnelRecoveries, 1, '应记录 1 次 tunnelRecoveries');
+
+      // Case B2: 若重建后仍持续返回 483 HTML，应最多重启 1 次并在日志打印脱敏诊断摘要（server / title / snippet）
+      alwaysBlock483 = true;
+      const rFail = await request(gwB.stats.port, {
+        path: '/v1/responses',
+        body: { model: 'deepseek-v4.1-flash', input: 'still blocked' },
+      });
+      assert.strictEqual(rFail.status, 502, `重启后仍被 483 拦应返回 502，实际 ${rFail.status}`);
+      assert.strictEqual(JSON.parse(rFail.text).error.code, 'ZHIXIAOHANG_OFF_CAMPUS');
+      assert.strictEqual(stopCallsB, 2, '第二次请求最多重启 1 次（总计 2 次），绝不死循环');
+      const sanitizeLog = logsB.find((l) => l.includes('sanitized upstream response'));
+      assert.ok(sanitizeLog, '应输出 sanitized upstream response 日志');
+      assert.ok(sanitizeLog.includes('server=none'), `日志应包含 Server 头: ${sanitizeLog}`);
+      assert.ok(sanitizeLog.includes('title="访问被禁止"'), `日志应包含 HTML title: ${sanitizeLog}`);
+      assert.ok(sanitizeLog.includes('当前系统仅限校内访问'), `日志应包含提取出的提示句摘要: ${sanitizeLog}`);
+    } finally {
+      transport.sendUpstream = origSendB;
+      gwB.close();
+      proxyB.close();
+      upB.close();
     }
   });
 
