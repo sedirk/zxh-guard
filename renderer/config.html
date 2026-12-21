@@ -844,11 +844,11 @@
             <span class="hint" id="endpointModeHint">可单独开启「顺序」或「并发」，也可两者同时开启（主端口走顺序轮询，槽位端口严格锁定对应账号）；至少需保留一个开启。</span>
           </div>
           <div class="field">
-            <label style="margin-bottom:4px;">DS 1214 专用通道开关 <span class="badge-exp">实验性</span></label>
+            <label style="margin-bottom:4px;">1214+峰谷计费模式开关 <span class="badge-exp">实验性</span></label>
             <label class="switch-card experimental" for="ds1214Only">
               <span class="switch-card-text">
-                <span class="switch-card-title">仅 DS 1214 模式 (实验性) — 锁定 deepseek-v4.1-flash × Responses 与 deepseek-flash × Chat</span>
-                <span class="hint">实验性功能（上游不稳定且变化频繁）。开启后对所有当前活跃端点（顺序与并发均生效）强制走实测 DS 1214 双通道直透传：仅放行 GET /v1/models（仅返这两款模型）、POST /v1/responses（锁定 deepseek-v4.1-flash，峰谷半价，拦截非空 previous_response_id）与 POST /v1/chat/completions（锁定 deepseek-flash，全天 1×），彻底禁用 Responses→Chat 自动桥接与 404 回退，交叉组合及其他路径/模型将被本地拦截。</span>
+                <span class="switch-card-title">1214+峰谷计费模式 (实验性) — 锁定 deepseek-v4.1-flash × Responses（峰谷半价）与 deepseek-flash × Chat</span>
+                <span class="hint">实验性功能（上游不稳定且变化频繁）。开启后对所有当前活跃端点（顺序与并发均生效）强制走实测 DS 1214 双通道直透传：仅放行 GET /v1/models（仅返这两款模型）、POST /v1/responses（锁定 deepseek-v4.1-flash，1214 权重 + 峰谷半价，拦截非空 previous_response_id）与 POST /v1/chat/completions（锁定 deepseek-flash，1214 权重 + 全天固定价），彻底禁用 Responses→Chat 自动桥接与 404 回退，交叉组合及其他路径/模型将被本地拦截。</span>
               </span>
               <span class="switch-toggle">
                 <input id="ds1214Only" type="checkbox">
@@ -866,7 +866,7 @@
         <div style="margin-bottom: 8px;">
           <span style="color: #60a5fa; font-weight: 600;">步骤 ②</span>：<span id="step2ProtocolHint">接口格式<b>建议优先选择 Chat Completions</b>（上游各模型对 Chat 协议的支持与前缀缓存命中更完善；网关仍兼容 OpenAI Responses 透明桥接），填入下方本地端点后点击右侧<b>「获取列表」</b>，从左侧发现列表勾选模型并点击<b>「保存服务」</b>：</span>
           <div id="ds1214StepWarn" class="callout warn" style="display: none; margin-top: 6px;">
-            ⚠️ <b>仅 DS 1214 模式 (实验性) 已开启</b>：所有活跃端点已强制锁定双通道直透传（禁用自动桥接与回退）——① <b>OpenAI Responses</b>（<code>POST /v1/responses</code>）请用 <code>deepseek-v4.1-flash</code>（峰谷半价）；② <b>Chat Completions</b>（<code>POST /v1/chat/completions</code>）请用 <code>deepseek-flash</code>（全天 1×，默认思考）。交叉混用会落回 1017 权重，已本地拦截。
+            ⚠️ <b>1214+峰谷计费模式 (实验性) 已开启</b>：所有活跃端点已强制锁定双通道直透传（禁用自动桥接与回退）——① <b>OpenAI Responses</b>（<code>POST /v1/responses</code>）请用 <code>deepseek-v4.1-flash</code>（1214 权重 + 峰谷半价）；② <b>Chat Completions</b>（<code>POST /v1/chat/completions</code>）请用 <code>deepseek-flash</code>（1214 权重 + 全天固定价，默认思考）。交叉混用或其他路径已本地拦截。
           </div>
           <div class="endpoint-box" id="singleEndpointBox">
             顺序端点（多号轮询池）：<span id="endpointPreview" style="color: #4ade80;">http://127.0.0.1:41900/v1</span>
@@ -890,8 +890,8 @@
         <div>
           <span style="color: #60a5fa; font-weight: 600;">步骤 ③</span>：同步列表后即可直接选用，或点击下方按钮一键复制常用模型 ID：
           <div class="chips" id="ds1214ModelChips" style="display: none;">
-            <button type="button" class="ghost copy-model-btn" data-model="deepseek-v4.1-flash" title="仅 DS 1214 模式 (实验性) Responses 通道专用模型 ID，强制 POST /v1/responses（峰谷半价）">📋 deepseek-v4.1-flash <span class="model-tag warn">DS 1214 · Responses · 峰谷</span></button>
-            <button type="button" class="ghost copy-model-btn" data-model="deepseek-flash" title="仅 DS 1214 模式 (实验性) Chat 通道专用模型 ID，强制 POST /v1/chat/completions（全天 1×）">📋 deepseek-flash <span class="model-tag warn">DS 1214 · Chat · 1×</span></button>
+            <button type="button" class="ghost copy-model-btn" data-model="deepseek-v4.1-flash" title="1214+峰谷计费模式 (实验性) Responses 通道专用模型 ID，强制 POST /v1/responses（1214 + 峰谷半价）">📋 deepseek-v4.1-flash <span class="model-tag warn">DS 1214 · Responses · 峰谷</span></button>
+            <button type="button" class="ghost copy-model-btn" data-model="deepseek-flash" title="1214+峰谷计费模式 (实验性) Chat 通道专用模型 ID，强制 POST /v1/chat/completions（1214 · 全天固定价）">📋 deepseek-flash <span class="model-tag warn">DS 1214 · Chat · 固定价</span></button>
           </div>
           <div class="chips" id="presetModelChips">
             <button type="button" class="ghost copy-model-btn" data-model="minimax-m4" title="全天固定 1× 计价">📋 minimax-m4 <span class="model-tag ok" data-price-tag>1×</span></button>
@@ -1778,19 +1778,19 @@
     if (badge) {
       if (mode === 'both' && dsOnly) {
         badge.className = 'badge warn';
-        badge.textContent = '顺序+并发 · 仅 DS 1214 (实验性)';
+        badge.textContent = '顺序+并发 · 1214+峰谷计费 (实验性)';
       } else if (mode === 'both') {
         badge.className = 'badge info';
         badge.textContent = '顺序+并发 (:' + seqPort + ' & :' + (basePort + 1) + '+)';
       } else if (mode === 'multi' && dsOnly) {
         badge.className = 'badge warn';
-        badge.textContent = '仅并发 · 仅 DS 1214 (实验性)';
+        badge.textContent = '仅并发 · 1214+峰谷计费 (实验性)';
       } else if (mode === 'multi') {
         badge.className = 'badge info';
         badge.textContent = '仅并发 (:' + (basePort + 1) + '+)';
       } else if (dsOnly) {
         badge.className = 'badge warn';
-        badge.textContent = '顺序 · 仅 DS 1214 (实验性)';
+        badge.textContent = '顺序 · 1214+峰谷计费 (实验性)';
       } else {
         badge.className = 'badge ok';
         badge.textContent = '顺序端点 (:' + seqPort + ')';
@@ -1806,13 +1806,13 @@
     const step2Hint = $('step2ProtocolHint');
     if (step2Hint) {
       step2Hint.innerHTML = dsOnly
-        ? '已开启<b>仅 DS 1214 模式 (实验性)</b>：选 <b>OpenAI Responses</b> 请用 <code>deepseek-v4.1-flash</code>（峰谷半价），选 <b>Chat Completions</b> 请用 <code>deepseek-flash</code>（全天 1×），填入下方本地端点后点击右侧<b>「获取列表」</b>并保存：'
+        ? '已开启<b>1214+峰谷计费模式 (实验性)</b>：选 <b>OpenAI Responses</b> 请用 <code>deepseek-v4.1-flash</code>（1214 + 峰谷半价），选 <b>Chat Completions</b> 请用 <code>deepseek-flash</code>（1214 + 全天固定价），填入下方本地端点后点击右侧<b>「获取列表」</b>并保存：'
         : '接口格式<b>建议优先选择 Chat Completions</b>（上游各模型对 Chat 协议的支持与前缀缓存命中更完善；网关仍兼容 OpenAI Responses 透明桥接），填入下方本地端点后点击右侧<b>「获取列表」</b>，从左侧发现列表勾选模型并点击<b>「保存服务」</b>：';
     }
     const step3Hint = $('step3ModelHint');
     if (step3Hint) {
       step3Hint.innerHTML = dsOnly
-        ? '当前处于 <b>仅 DS 1214 模式 (实验性)</b>：<code>deepseek-v4.1-flash</code> 仅放行 <code>POST /v1/responses</code>（峰谷半价），<code>deepseek-flash</code> 仅放行 <code>POST /v1/chat/completions</code>（全天 1×）；如需使用其它模型请先关闭上方实验性开关并保存。'
+        ? '当前处于 <b>1214+峰谷计费模式 (实验性)</b>：<code>deepseek-v4.1-flash</code> 仅放行 <code>POST /v1/responses</code>（1214 + 峰谷半价），<code>deepseek-flash</code> 仅放行 <code>POST /v1/chat/completions</code>（1214 + 全天固定价）；如需使用其它模型请先关闭上方实验性开关并保存。'
         : '前 3 个为当前全天 1× 主力模型；<code>deepseek-v4.1-flash</code> 具备分时峰谷计价（谷时更省算力）。点击下方按钮可查看全部模型的实时峰谷状态与高倍率渠道加成。';
     }
 
@@ -2126,7 +2126,7 @@
       const ds = snap.ds1214 || {};
       if (snap.ds1214Only || (ds.forwarded || 0) > 0 || (ds.blocked || 0) > 0) {
         const lastErr = ds.lastBlocked ? (' · 最近拦截：' + (ds.lastBlocked.code || ds.lastBlocked.reason || '')) : '';
-        dsLine.textContent = '仅 DS 1214 模式 (实验性)'
+        dsLine.textContent = '1214+峰谷计费模式 (实验性)'
           + (snap.ds1214Only ? ' [已开启]' : ' [已关闭]')
           + ' · 直透传放行 ' + (ds.forwarded || 0)
           + ' · 本地拦截 ' + (ds.blocked || 0) + lastErr;
@@ -2453,7 +2453,7 @@
           ? ('仅并发监听（顺序主端口 :' + (snap.configuredPort || 41900) + ' 已关闭）：' + ((snap.ports && snap.ports.length) ? snap.ports.map((p) => '127.0.0.1:' + p).join(', ') : '无活跃端口') + ' · 限流 ' + rpmSummary)
           : ('顺序端点监听：http://127.0.0.1:' + snap.port + '/v1 · 限流 ' + rpmSummary));
       const dsLine = snap.ds1214Only
-        ? ('仅 DS 1214 模式 (实验性)：已开启（deepseek-v4.1-flash×Responses + deepseek-flash×Chat · 放行 ' + (ds.forwarded || 0) + ' / 拦截 ' + (ds.blocked || 0) + '）')
+        ? ('1214+峰谷计费模式 (实验性)：已开启（deepseek-v4.1-flash×Responses 峰谷半价 + deepseek-flash×Chat · 放行 ' + (ds.forwarded || 0) + ' / 拦截 ' + (ds.blocked || 0) + '）')
         : '';
       show([
         endpointLine,
@@ -2711,8 +2711,8 @@
       updateEndpointPreview();
       show(
         isDs1214OnlyEnabled()
-          ? '已预览开启「仅 DS 1214 模式 (实验性)」：全部活跃端点将锁定 deepseek-v4.1-flash×Responses 与 deepseek-flash×Chat，点击保存后热生效。'
-          : '已预览关闭「仅 DS 1214 模式 (实验性)」，点击保存后恢复常规多模型路由。',
+          ? '已预览开启「1214+峰谷计费模式 (实验性)」：全部活跃端点将锁定 deepseek-v4.1-flash×Responses（峰谷半价）与 deepseek-flash×Chat，点击保存后热生效。'
+          : '已预览关闭「1214+峰谷计费模式 (实验性)」，点击保存后恢复常规多模型路由。',
       );
     });
   }

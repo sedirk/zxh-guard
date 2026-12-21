@@ -1,5 +1,10 @@
 # 变更记录
 
+## 1.11.3
+
+- **「1214+峰谷计费模式 (实验性)」文案与提示同步更新（`renderer/config.html` + `main.js` + `lib/ds1214-bypass.js` + `manifest.json` + `README.md` + `test/run-tests.js`）**：
+  - 鉴于智小航上游 `deepseek-flash` 三协议已全面切换至 `1214` 权重（全天固定价），原实验性通道开关的核心差异化价值在于锁定 `deepseek-v4.1-flash × POST /v1/responses` 实现 **1214 权重 + 峰谷半价计费**（并保留 `deepseek-flash × POST /v1/chat/completions` 作为稳定固定价对照通道）；统一将配置面板开关、状态徽标、诊断栏、上下文浮卡、命令提示、拦截提示与文档中的模式名称更新为「**1214+峰谷计费模式 (实验性)**」，同步明确标注两通道计费差异（峰谷半价 vs 全天固定价），底层配置键 `ds1214Only` 与路由行为完全保持向后兼容。
+
 ## 1.11.2
 
 - **隧道 `HTTP 403/483 text/html` 0-Token 基线探针分流与双路自愈 + 诊断日志增强（`lib/gateway.js` + `lib/waf-learn.js` + `lib/sanitize.js` + `test/run-tests.js`）**：

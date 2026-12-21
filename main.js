@@ -493,11 +493,11 @@ function providerConfigText(port) {
       ...seqLines,
       ...activeLines,
       ds1214Only
-        ? '当前模式: 仅 DS 1214 模式 (实验性) 已开启 · 双通道锁定：OpenAI Responses 用 deepseek-v4.1-flash（峰谷半价），Chat Completions 用 deepseek-flash（禁用自动桥接与交叉组合）'
+        ? '当前模式: 1214+峰谷计费模式 (实验性) 已开启 · 双通道锁定：OpenAI Responses 用 deepseek-v4.1-flash（1214 + 峰谷半价），Chat Completions 用 deepseek-flash（禁用自动桥接与交叉组合）'
         : 'API 风格: 建议优先选择 Chat Completions（上游支持与缓存更完善；网关仍兼容 OpenAI Responses 自动桥接）',
       '认证: 无 API Key（留空/免密钥）',
       ds1214Only
-        ? '模型示例: deepseek-v4.1-flash（OpenAI Responses · 峰谷半价）, deepseek-flash（Chat Completions · 全天 1×）'
+        ? '模型示例: deepseek-v4.1-flash（OpenAI Responses · 1214 + 峰谷半价）, deepseek-flash（Chat Completions · 1214 固定价）'
         : '模型示例: minimax-m4, glm-5.4, step-5, deepseek-v4.1-flash（分时峰谷）',
       '设置 → 模型 → 添加服务 → 自定义端点；按需填入顺序或并发 Base URL，认证留空，点击获取列表并保存。',
     ].join('\n');
@@ -508,8 +508,8 @@ function providerConfigText(port) {
     ? getMultiEndpointSlots(config).find((s) => s.port === explicitPort)
     : null;
   const nameLine = matchedSlot
-    ? `名称: 智小航 并发 #${matchedSlot.slotNumber} ${matchedSlot.label || ''}${ds1214Only ? ' · DS 1214 (实验性)' : ''}`.trim()
-    : (ds1214Only ? '名称: 智小航 顺序（仅 DS 1214 模式 · 实验性）' : '名称: 智小航（顺序端点）');
+    ? `名称: 智小航 并发 #${matchedSlot.slotNumber} ${matchedSlot.label || ''}${ds1214Only ? ' · 1214+峰谷计费 (实验性)' : ''}`.trim()
+    : (ds1214Only ? '名称: 智小航 顺序（1214+峰谷计费模式 · 实验性）' : '名称: 智小航（顺序端点）');
   return [
     'PI-Desktop 可编辑兼容服务',
     nameLine,
@@ -518,7 +518,7 @@ function providerConfigText(port) {
       ? [`账号锁定: 并发端口 :${chosen} 严格锁定账号 #${matchedSlot.slotNumber} (${matchedSlot.label || matchedSlot.id})，不切号、不分流、独立限流`]
       : ['端点类型: 顺序端点（主端口多号池自动轮询/切号/按额度调度）']),
     ds1214Only
-      ? 'API 风格: OpenAI Responses（填 deepseek-v4.1-flash，峰谷半价）或 Chat Completions（填 deepseek-flash）；仅 DS 1214 模式 (实验性) 已禁用自动桥接并拦截交叉组合'
+      ? 'API 风格: OpenAI Responses（填 deepseek-v4.1-flash，1214 + 峰谷半价）或 Chat Completions（填 deepseek-flash）；1214+峰谷计费模式 (实验性) 已禁用自动桥接并拦截交叉组合'
       : 'API 风格: 建议优先选择 Chat Completions（上游支持与缓存更完善；网关仍兼容 OpenAI Responses 自动桥接）',
     '认证: 无 API Key（留空/免密钥）',
     ds1214Only
@@ -556,7 +556,7 @@ function registerCommands() {
           : `智小航网关 [顺序端点] 127.0.0.1:${snapshot.port}`);
       const ds = snapshot.ds1214 || {};
       const dsText = snapshot.ds1214Only
-        ? `\n仅 DS 1214 模式 (实验性): 已开启（deepseek-v4.1-flash × /v1/responses + deepseek-flash × /v1/chat/completions · 放行 ${ds.forwarded || 0} / 拦截 ${ds.blocked || 0}）`
+        ? `\n1214+峰谷计费模式 (实验性): 已开启（deepseek-v4.1-flash × /v1/responses 峰谷半价 + deepseek-flash × /v1/chat/completions · 放行 ${ds.forwarded || 0} / 拦截 ${ds.blocked || 0}）`
         : '';
       const poolSummary = endpointMode === 'both'
         ? `${pool.active} 个账号（顺序口自动切换 ${pool.failovers || 0} 次；并发口按槽位严格锁定）`
@@ -1150,8 +1150,8 @@ function onContextCardItems(input) {
       : (isMultiOnly
         ? (zh ? `并发端点运行中 ${formatPortsList(multiPorts)}` : `Concurrent ${formatPortsList(multiPorts)}`)
         : (zh ? `顺序端点运行中 :${snap.port}` : `Sequential :${snap.port}`));
-    const dsSuffixZh = snap.ds1214Only ? ' · 仅 DS 1214 (实验性)' : '';
-    const dsSuffixEn = snap.ds1214Only ? ' · DS 1214-only (Exp)' : '';
+    const dsSuffixZh = snap.ds1214Only ? ' · 1214+峰谷计费 (实验性)' : '';
+    const dsSuffixEn = snap.ds1214Only ? ' · 1214+Peak/Off-Peak (Exp)' : '';
     rows.push({
       id: 'gateway',
       title: gatewayTitle,
@@ -1166,7 +1166,7 @@ function onContextCardItems(input) {
       const ds = snap.ds1214 || {};
       rows.push({
         id: 'ds1214-mode',
-        title: zh ? '仅 DS 1214 模式 (实验性) · 已开启' : 'DS 1214-only mode (Experimental) · ON',
+        title: zh ? '1214+峰谷计费模式 (实验性) · 已开启' : '1214 + Peak/Off-Peak Mode (Experimental) · ON',
         detail: zh
           ? `双通道锁定 deepseek-v4.1-flash×Responses + deepseek-flash×Chat · 放行 ${ds.forwarded || 0} · 拦截 ${ds.blocked || 0}`
           : `Locked to deepseek-v4.1-flash×Responses + deepseek-flash×Chat · ${ds.forwarded || 0} forwarded · ${ds.blocked || 0} blocked`,

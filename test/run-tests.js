@@ -1484,7 +1484,7 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.11.2');
+    assert.strictEqual(mf.version, '1.11.3');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
     assert.strictEqual(mf.contributes.views[0].scope, 'global');
@@ -3475,7 +3475,7 @@ async function main() {
     }
   });
 
-  await suite('v1.10.0 仅 DS 1214 模式 (实验性): 双通道直透传、拦截交叉组合与非法路径、多端点同步生效与 UI 标示', async () => {
+  await suite('v1.10.0 1214+峰谷计费模式 (实验性): 双通道直透传、拦截交叉组合与非法路径、多端点同步生效与 UI 标示', async () => {
     const hits = [];
     const fakeUp = http.createServer((req, res) => {
       const chunks = [];
@@ -3591,7 +3591,7 @@ async function main() {
       assert.deepStrictEqual(
         mJson.data.map((x) => x.id),
         ['deepseek-v4.1-flash', 'deepseek-flash'],
-        '仅 DS 1214 模式 /v1/models 必须只返回 deepseek-v4.1-flash 与 deepseek-flash',
+        '1214+峰谷计费模式 /v1/models 必须只返回 deepseek-v4.1-flash 与 deepseek-flash',
       );
       assert.strictEqual(mJson.data[0].model_info.inbound[0].operation, 'responses');
       assert.strictEqual(mJson.data[1].model_info.inbound[0].operation, 'chat');
@@ -3800,7 +3800,8 @@ async function main() {
       assert.ok(html.includes('id="sequentialEndpointEnabled"'), 'config.html 应包含顺序端点独立开关');
       assert.ok(html.includes('id="concurrentEndpointEnabled"'), 'config.html 应包含并发端点独立开关');
       assert.ok(html.includes('id="ds1214Only"'), 'config.html 应包含 ds1214Only 开关');
-      assert.ok(html.includes('仅 DS 1214 模式 (实验性)'), 'config.html 必须明确标注 DS 1214 模式为(实验性)');
+      assert.ok(html.includes('1214+峰谷计费模式 (实验性)'), 'config.html 必须明确标注 1214+峰谷计费模式为(实验性)');
+      assert.strictEqual(require(path.join(root, 'lib/ds1214-bypass.js')).MODE_LABEL, '1214+峰谷计费模式 (实验性)');
       assert.ok(html.includes('data-model="deepseek-v4.1-flash"'), 'config.html 应包含 deepseek-v4.1-flash 芯片');
       assert.ok(html.includes('data-model="deepseek-flash"'), 'config.html 应包含 deepseek-flash 芯片');
       const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
