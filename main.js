@@ -17,7 +17,7 @@ const path = require('node:path');
 const { loadConfig, getActiveApiKeys, normalizeEndpointMode, resolveEndpointSwitches, getMultiEndpointSlots } = require('./lib/config');
 const { scrubProxyEnv, detectSangforInterface, detectTunInterfaces } = require('./lib/net-isolate');
 const { TunnelManager } = require('./lib/tunnel');
-const { createGateway } = require('./lib/gateway');
+const { createGateway, readContextWindow } = require('./lib/gateway');
 const transport = require('./lib/transport');
 const sanitize = require('./lib/sanitize');
 const configAdmin = require('./lib/config-admin');
@@ -1034,9 +1034,9 @@ async function onPanelInvoke(channel, payload) {
           const info = (item && item.model_info) || {};
           return {
             id: item.id,
-            displayName: info.display_name || item.id,
+            displayName: info.display_name || item.display_name || item.id,
             vendor: info.vendor || item.owned_by || '',
-            contextWindow: Number(info.context_window) || 0,
+            contextWindow: readContextWindow(item) || readContextWindow(info) || Number(info.context_window) || 0,
             pricing: parseModelPricing(item, nowMs),
           };
         });

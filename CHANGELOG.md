@@ -1,5 +1,12 @@
 # 变更记录
 
+## 1.11.4
+
+- **PI-Desktop `0.25.2` 默认适配：`/v1/models` 动态上下文窗口探测对齐（`lib/gateway.js` + `test/run-tests.js` + `manifest.json` + `README.md`）**：
+  - 对齐 PI-Desktop `0.25.2` PR `#3063`（本地 OpenAI-compatible 引擎动态探测读取顶层 `max_model_len` 与 `meta.n_ctx`）：`enrichModelsListPayload()` 新增统一窗口解析 `readContextWindow()`，在顶层与 `model_info` 内同时识别 `context_window` / `context_length` / `inputTokenLimit` / `contextWindow` / `max_model_len` 以及 `meta.n_ctx`（全部经 `positiveFiniteNumber` 正有限数校验，拒绝 0、负数与字符串）。
+  - 模型条目已有或提升得到有效上下文窗口时补齐顶层 `context_window`，顶层缺少有效 `max_model_len` 时一并补齐；绝不覆盖上游已提供的有效值，原 `model_info` 保持不变，继续严守「绝不把 `model_info.max_tokens` 误提升为 `max_output_tokens`」保护规则。
+  - `manifest.json` 版本升至 `1.11.4`，`engines.piDesktop` 保持 `>=0.24.0`（向下兼容，默认面向 `0.25.2`）。
+
 ## 1.11.3
 
 - **「1214+峰谷计费模式 (实验性)」文案与提示同步更新（`renderer/config.html` + `main.js` + `lib/ds1214-bypass.js` + `manifest.json` + `README.md` + `test/run-tests.js`）**：

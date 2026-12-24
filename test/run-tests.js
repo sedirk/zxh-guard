@@ -1484,7 +1484,8 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.11.3');
+    assert.strictEqual(mf.version, '1.11.4');
+    assert.ok(mf.description.includes('0.25.2'), 'description 应声明默认适配 PI-Desktop 0.25.2');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
     assert.strictEqual(mf.contributes.views[0].scope, 'global');
@@ -1551,6 +1552,67 @@ async function main() {
       if ('status' in row) assert.ok(['running', 'completed', 'failed', 'idle'].includes(row.status));
       if ('onSelect' in row) assert.ok(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(row.onSelect));
     }
+  });
+
+  await suite('0.25.2 适配：/v1/models 动态窗口探测（max_model_len / meta.n_ctx）对齐', async () => {
+    const gatewayLib = require(path.join(root, 'lib/gateway.js'));
+    const rawModels = JSON.stringify({
+      object: 'list',
+      data: [
+        { id: 'info-max-model-len', object: 'model', model_info: { display_name: 'Info MML', max_model_len: 131072, max_tokens: 131072 } },
+        { id: 'top-meta-n-ctx', object: 'model', meta: { n_ctx: 262144 } },
+        { id: 'info-meta-n-ctx', object: 'model', model_info: { meta: { n_ctx: 32768 } } },
+        { id: 'context-window-only', object: 'model', context_window: 65536, model_info: { display_name: 'CW' } },
+        { id: 'keep-max-model-len', object: 'model', context_window: 200000, max_model_len: 4096, model_info: {} },
+        { id: 'top-max-model-len', object: 'model', max_model_len: 8192 },
+        { id: 'max-tokens-guard', object: 'model', model_info: { max_tokens: 1024000, display_name: 'Guard' } },
+        { id: 'invalid-window', object: 'model', context_window: 0, max_model_len: -1, model_info: { context_window: 12345 } },
+      ],
+    });
+    const enriched = JSON.parse(gatewayLib.enrichModelsListPayload(rawModels));
+    const byId = (id) => enriched.data.find((m) => m.id === id);
+
+    const infoModelLen = byId('info-max-model-len');
+    assert.strictEqual(infoModelLen.context_window, 131072, 'model_info.max_model_len 应提升为顶层 context_window');
+    assert.strictEqual(infoModelLen.max_model_len, 131072, '应补齐顶层 max_model_len');
+    assert.strictEqual(infoModelLen.max_output_tokens, undefined, '绝不把 model_info.max_tokens 误提升为 max_output_tokens');
+    assert.deepStrictEqual(infoModelLen.model_info, { display_name: 'Info MML', max_model_len: 131072, max_tokens: 131072 }, '原 model_info 必须保持不变');
+
+    const topMeta = byId('top-meta-n-ctx');
+    assert.strictEqual(topMeta.context_window, 262144, '顶层 meta.n_ctx 应提升为 context_window');
+    assert.strictEqual(topMeta.max_model_len, 262144, '顶层 meta.n_ctx 应补齐 max_model_len');
+
+    const infoMeta = byId('info-meta-n-ctx');
+    assert.strictEqual(infoMeta.context_window, 32768, 'model_info.meta.n_ctx 应提升为 context_window');
+    assert.strictEqual(infoMeta.max_model_len, 32768, 'model_info.meta.n_ctx 应补齐 max_model_len');
+    assert.deepStrictEqual(infoMeta.model_info, { meta: { n_ctx: 32768 } }, '原 model_info 必须保持不变');
+
+    const hasWindow = byId('context-window-only');
+    assert.strictEqual(hasWindow.context_window, 65536, '已有顶层 context_window 不被覆盖');
+    assert.strictEqual(hasWindow.max_model_len, 65536, '已有 context_window 应自动补齐 max_model_len');
+
+    const keepMml = byId('keep-max-model-len');
+    assert.strictEqual(keepMml.context_window, 200000, '已有顶层 context_window 不被覆盖');
+    assert.strictEqual(keepMml.max_model_len, 4096, '已有顶层 max_model_len 不被覆盖');
+
+    const topMml = byId('top-max-model-len');
+    assert.strictEqual(topMml.max_model_len, 8192, '已有顶层 max_model_len 不被覆盖');
+    assert.strictEqual(topMml.context_window, 8192, '已有顶层 max_model_len 应自动补齐 context_window');
+
+    const guard = byId('max-tokens-guard');
+    assert.strictEqual(guard.context_window, undefined, '仅 model_info.max_tokens 不得当作窗口提升');
+    assert.strictEqual(guard.max_model_len, undefined, '仅 model_info.max_tokens 不得当作 max_model_len 提升');
+    assert.strictEqual(guard.max_output_tokens, undefined, '绝不把 model_info.max_tokens 误提升为 max_output_tokens');
+    assert.strictEqual(guard.display_name, 'Guard', 'display_name 仍正常提升');
+    assert.deepStrictEqual(guard.model_info, { max_tokens: 1024000, display_name: 'Guard' }, '原 model_info 必须保持不变');
+
+    const invalid = byId('invalid-window');
+    assert.strictEqual(invalid.context_window, 12345, '无效顶层窗口（0）应被忽略并采用 model_info 有效值');
+    assert.strictEqual(invalid.max_model_len, 12345, '无效顶层 max_model_len（负数）应被替换为有效值');
+
+    const untouched = JSON.stringify({ object: 'list', data: [{ id: 'plain', object: 'model' }] });
+    assert.strictEqual(gatewayLib.enrichModelsListPayload(untouched), untouched, '无需提升时应原样返回文本');
+    assert.strictEqual(gatewayLib.enrichModelsListPayload('{bad json'), '{bad json', '非法 JSON 原样返回');
   });
 
   await suite('Responses <-> Chat 零硬编码自动桥接、404 回退缓存与提示通知', async () => {
