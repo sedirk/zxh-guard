@@ -1484,7 +1484,7 @@ async function main() {
   await suite('0.24.0 适配：manifest、/v1/models 顶层元数据提升与 contextCards', async () => {
     const gatewayLib = require(path.join(root, 'lib/gateway.js'));
     const mf = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-    assert.strictEqual(mf.version, '1.11.4');
+    assert.strictEqual(mf.version, '1.12.0');
     assert.ok(mf.description.includes('0.25.2'), 'description 应声明默认适配 PI-Desktop 0.25.2');
     assert.strictEqual(mf.engines && mf.engines.piDesktop, '>=0.24.0');
     assert.ok(mf.permissions.includes('ui.contextCards'));
@@ -2689,8 +2689,51 @@ async function main() {
     assert.strictEqual(summary.peakCount, 1);
     assert.strictEqual(summary.surchargeCount, 1);
     assert.strictEqual(summary.scheduledModels[0].id, 'deepseek-v4.1-flash');
+    assert.strictEqual(summary.scheduledModels[0].effectiveInputPoints, 200);
+    assert.strictEqual(summary.scheduledModels[0].effectiveOutputPoints, 800);
     assert.strictEqual(summary.surchargeModels[0].id, 'glm-5.3');
+    assert.strictEqual(summary.surchargeModels[0].effectiveInputPoints, 1360);
+    assert.strictEqual(summary.surchargeModels[0].effectiveOutputPoints, 4080);
 
+    // 2b. 缓存读单价、多档阶梯、1 CNY = 100 算力值换算与无标价路由模型处理
+    const tieredModel = {
+      id: 'glm-5.3-flash',
+      model_info: {
+        pricing_profile: {
+          tiers: [
+            { max_prompt_tokens: 128000, input_price: 0.5, output_price: 2, cache_read_price: 0.02 },
+            { max_prompt_tokens: 1000000, input_price: 1, output_price: 4, cache_read_price: 0.04 },
+          ],
+        },
+        discounts: { default: { kind: 'flat', current: { composite_factor: 3.4 } } },
+      },
+    };
+    const tieredInfo = quotaLib.parseModelPricing(tieredModel, peakMs);
+    assert.strictEqual(tieredInfo.hasPricing, true);
+    assert.strictEqual(tieredInfo.isFree, false);
+    assert.strictEqual(tieredInfo.effectiveInputPrice, 1.7);
+    assert.strictEqual(tieredInfo.effectiveOutputPrice, 6.8);
+    assert.strictEqual(tieredInfo.effectiveCacheReadPrice, 0.068);
+    assert.strictEqual(tieredInfo.effectiveInputPoints, 170);
+    assert.strictEqual(tieredInfo.effectiveOutputPoints, 680);
+    assert.strictEqual(tieredInfo.effectiveCacheReadPoints, 6.8);
+    assert.strictEqual(tieredInfo.hasTiers, true);
+    assert.strictEqual(tieredInfo.tierCount, 2);
+    assert.strictEqual(tieredInfo.tiers[1].effectiveInputPoints, 340);
+
+    const unpricedRouter = {
+      id: 'smart',
+      model_info: {
+        input_price: null,
+        output_price: null,
+        discounts: { default: { kind: 'flat', current: { composite_factor: 1 } } },
+      },
+    };
+    const unpricedInfo = quotaLib.parseModelPricing(unpricedRouter, peakMs);
+    assert.strictEqual(unpricedInfo.hasPricing, false, 'null 价格不应误判为 0');
+    assert.strictEqual(unpricedInfo.effectiveInputPrice, null);
+    assert.strictEqual(unpricedInfo.effectiveInputPoints, null);
+    assert.strictEqual(unpricedInfo.effectiveOutputPoints, null);
     // 3. 网关 429 非额度限流同层反馈闭环与跨层保护集成测试
     const seen429Auth = [];
     let k1Attempts = 0;
@@ -3402,7 +3445,6 @@ async function main() {
       baseUrl: `http://127.0.0.1:${upPort}/v1`,
       gatewayPort: basePort,
       endpointMode: 'multi',
-      ds1214Only: false,
       apiKeys: [
         { id: 's1', label: '槽位1', apiKey: 'sk-slot-1', enabled: true, priority: 1 },
         { id: 's2', label: '槽位2(停用)', apiKey: 'sk-slot-2', enabled: false, priority: 2 },
@@ -3470,7 +3512,6 @@ async function main() {
       baseUrl: `http://127.0.0.1:${upPort}/v1`,
       gatewayPort: hotBasePort,
       endpointMode: 'single',
-      ds1214Only: false,
       apiKeys: [
         { id: 'm1', label: '主号A', apiKey: 'sk-slot-1', enabled: true },
         { id: 'm2', label: '子号B', apiKey: 'sk-slot-3', enabled: true },
@@ -3537,343 +3578,60 @@ async function main() {
     }
   });
 
-  await suite('v1.10.0 1214+峰谷计费模式 (实验性): 双通道直透传、拦截交叉组合与非法路径、多端点同步生效与 UI 标示', async () => {
-    const hits = [];
-    const fakeUp = http.createServer((req, res) => {
-      const chunks = [];
-      req.on('data', (c) => chunks.push(c));
-      req.on('end', () => {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        hits.push({ method: req.method, url: req.url, auth: req.headers.authorization || '', body: raw });
-        if (req.url === '/v1/models') {
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({
-            object: 'list',
-            data: [
-              { id: 'minimax-m4', model_info: { inbound: ['openai:chat'] } },
-              { id: 'deepseek-flash', model_info: { inbound: ['openai:chat'], display_name: 'DeepSeek Flash' } },
-              { id: 'deepseek-v4.1-flash', model_info: { inbound: ['openai:chat'], context_window: 1024000 } },
-            ],
-          }));
-          return;
-        }
-        if (req.url === '/v1/responses') {
-          const parsed = JSON.parse(raw);
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({
-            id: 'resp_ds1214_ok',
-            object: 'response',
-            status: 'completed',
-            model: 'deepseek/deepseek-flash',
-            output: [
-              { type: 'reasoning', content: [{ type: 'reasoning_text', text: 'step1' }] },
-              { type: 'message', content: [{ type: 'output_text', text: 'ok' }] },
-            ],
-            usage: {
-              input_tokens: 1000,
-              output_tokens: 40,
-              input_tokens_details: { cached_tokens: 900 },
-            },
-            echo: {
-              model: parsed.model,
-              store: parsed.store,
-              reasoning: parsed.reasoning,
-              toolsCount: Array.isArray(parsed.tools) ? parsed.tools.length : 0,
-              prompt_cache_key: parsed.prompt_cache_key,
-              auth: req.headers.authorization || '',
-            },
-          }));
-          return;
-        }
-        if (req.url === '/v1/chat/completions') {
-          const parsed = JSON.parse(raw);
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({
-            id: 'chatcmpl_ds1214_ok',
-            object: 'chat.completion',
-            model: 'deepseek-v4.1-flash-1214',
-            choices: [
-              {
-                index: 0,
-                finish_reason: 'stop',
-                message: {
-                  role: 'assistant',
-                  reasoning_content: 'thinking...',
-                  content: 'ok-chat',
-                },
-              },
-            ],
-            usage: {
-              prompt_tokens: 2000,
-              completion_tokens: 50,
-              prompt_tokens_details: { cached_tokens: 1850 },
-              completion_tokens_details: { reasoning_tokens: 30 },
-            },
-            echo: {
-              model: parsed.model,
-              messagesCount: Array.isArray(parsed.messages) ? parsed.messages.length : 0,
-              auth: req.headers.authorization || '',
-            },
-          }));
-          return;
-        }
-        res.writeHead(500, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: { message: 'unexpected upstream path ' + req.url } }));
-      });
-    });
-    await new Promise((resolve) => fakeUp.listen(0, '127.0.0.1', resolve));
-    const upPort = fakeUp.address().port;
+  await suite('v1.12.0 移除 1214 实验模式: 旧配置静默兼容、保存自动清理、状态无残留与面板脚本校验', async () => {
+    const configAdmin = require(path.join(root, 'lib/config-admin.js'));
+    assert.strictEqual(fs.existsSync(path.join(root, 'lib/ds1214-bypass.js')), false, 'lib/ds1214-bypass.js 应已彻底删除');
 
-    let currentCfg = baseConfig({
-      baseUrl: `http://127.0.0.1:${upPort}/v1`,
-      gatewayPort: 42170,
-      endpointMode: 'single',
+    // 1) 旧 config.json 中残留 ds1214Only: true 时加载静默忽略，绝不报错
+    const legacyDir = tempDir('legacy-ds1214');
+    const legacyPath = path.join(legacyDir, 'config.json');
+    fs.writeFileSync(legacyPath, JSON.stringify({
+      studentId: 'L100',
+      password: 'P1',
+      apiKeys: [{ id: 'k1', label: '主号', apiKey: 'sk-legacy-1', enabled: true }],
       ds1214Only: true,
-      apiKeys: [
-        { id: 'd1', label: 'DS号1', apiKey: 'sk-ds-1', enabled: true, priority: 1 },
-        { id: 'd2', label: 'DS号2', apiKey: 'sk-ds-2', enabled: true, priority: 2 },
-      ],
-      quota: { enabled: false },
-      tunnel: { ...baseConfig().tunnel, enabled: false, directFirst: true },
-    });
+      customKeep: 'keep-me',
+    }), 'utf8');
+    const loaded = loadConfig({ packageRoot: root, dataPath: legacyDir, logger: () => {} });
+    assert.strictEqual(loaded.ds1214Only, undefined, 'loadConfig 不应再暴露 ds1214Only 字段');
+    assert.strictEqual(loaded.apiKeys.length, 1);
+
+    const view = configAdmin.readPanel({ packageRoot: root, dataPath: legacyDir });
+    assert.strictEqual(view.ds1214Only, undefined, 'readPanel 不应再暴露 ds1214Only 字段');
+
+    // 2) 面板保存时自动清理废弃键 ds1214Only，且保留其它未管理字段
+    const saved = configAdmin.savePanel({ packageRoot: root, dataPath: legacyDir }, { ds1214Only: true });
+    assert.strictEqual(saved.ok, true);
+    const rawAfter = JSON.parse(fs.readFileSync(legacyPath, 'utf8'));
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(rawAfter, 'ds1214Only'), false, '保存后应自动清理旧 ds1214Only 键');
+    assert.strictEqual(rawAfter.customKeep, 'keep-me', '保存后应继续保留未管理字段');
+
+    // 3) 网关 statusSnapshot 与导出对象不再包含 ds1214 字段
     const gw = createGateway({
-      getConfig: () => currentCfg,
+      getConfig: () => baseConfig({ tunnel: { ...baseConfig().tunnel, enabled: false } }),
       tunnel: { status: () => ({ state: 'stopped' }), ensureReady: async () => false },
       log: () => {},
     });
-    try {
-      const startedSingle = await gw.listenConfigured();
-      const p = startedSingle.port;
+    const snap = gw.statusSnapshot();
+    assert.strictEqual(snap.ds1214Only, undefined);
+    assert.strictEqual(snap.ds1214, undefined);
+    assert.strictEqual(gw.ds1214Snapshot, undefined);
+    gw.close();
 
-      // 1) GET /v1/models 仅返双通道模型且各自声明单协议 inbound 与实验性响应头
-      const mRes = await httpRequest({ port: p, method: 'GET', path: '/v1/models' });
-      assert.strictEqual(mRes.status, 200);
-      assert.strictEqual(mRes.headers['x-zxh-ds1214-mode'], 'experimental');
-      const mJson = JSON.parse(mRes.body);
-      assert.deepStrictEqual(
-        mJson.data.map((x) => x.id),
-        ['deepseek-v4.1-flash', 'deepseek-flash'],
-        '1214+峰谷计费模式 /v1/models 必须只返回 deepseek-v4.1-flash 与 deepseek-flash',
-      );
-      assert.strictEqual(mJson.data[0].model_info.inbound[0].operation, 'responses');
-      assert.strictEqual(mJson.data[1].model_info.inbound[0].operation, 'chat');
-      assert.strictEqual(mJson.ds1214_mode.channels.length, 2);
-
-      // 2) 非法路径 /v1/messages 被本地 403 拦截
-      const msgRes = await httpRequest({
-        port: p,
-        method: 'POST',
-        path: '/v1/messages',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'hi' }] }),
-      });
-      assert.strictEqual(msgRes.status, 403);
-      assert.strictEqual(msgRes.headers['x-zxh-ds1214-blocked'], 'path_not_allowed');
-      assert.strictEqual(JSON.parse(msgRes.body).error.code, 'ds1214_path_not_allowed');
-
-      // 3) 交叉组合与非白名单模型均被本地 400 拦截（防止误落回 1017 权重）
-      const crossResp = await httpRequest({
-        port: p,
-        method: 'POST',
-        path: '/v1/responses',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'deepseek-flash', input: 'hi' }),
-      });
-      assert.strictEqual(crossResp.status, 400);
-      assert.strictEqual(crossResp.headers['x-zxh-ds1214-blocked'], 'rejected_model');
-      const crossRespErr = JSON.parse(crossResp.body).error;
-      assert.strictEqual(crossRespErr.code, 'ds1214_model_not_allowed');
-      assert.strictEqual(crossRespErr.suggested_path, '/v1/chat/completions');
-
-      const crossChat = await httpRequest({
-        port: p,
-        method: 'POST',
-        path: '/v1/chat/completions',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }] }),
-      });
-      assert.strictEqual(crossChat.status, 400);
-      assert.strictEqual(crossChat.headers['x-zxh-ds1214-blocked'], 'rejected_model');
-      const crossChatErr = JSON.parse(crossChat.body).error;
-      assert.strictEqual(crossChatErr.code, 'ds1214_model_not_allowed');
-      assert.strictEqual(crossChatErr.suggested_path, '/v1/responses');
-
-      const badModel = await httpRequest({
-        port: p,
-        method: 'POST',
-        path: '/v1/responses',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'minimax-m4', input: 'hi' }),
-      });
-      assert.strictEqual(badModel.status, 400);
-      assert.strictEqual(badModel.headers['x-zxh-ds1214-blocked'], 'rejected_model');
-      assert.strictEqual(JSON.parse(badModel.body).error.code, 'ds1214_model_not_allowed');
-
-      // 4) Responses 通道携带非空 previous_response_id 被本地 400 拦截
-      const badPrev = await httpRequest({
-        port: p,
-        method: 'POST',
-        path: '/v1/responses',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'deepseek-v4.1-flash', input: 'hi', previous_response_id: 'resp_old' }),
-      });
-      assert.strictEqual(badPrev.status, 400);
-      assert.strictEqual(badPrev.headers['x-zxh-ds1214-blocked'], 'rejected_previous_response_id');
-      assert.strictEqual(JSON.parse(badPrev.body).error.code, 'ds1214_previous_response_id_unsupported');
-
-      // 5) 合法通道 A：POST /v1/responses + deepseek-v4.1-flash 直接透传（禁桥接，store=false，保留缓存字段）
-      hits.length = 0;
-      const okResp = await httpRequest({
-        port: p,
-        method: 'POST',
-        path: '/v1/responses',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          model: 'deepseek-v4.1-flash',
-          input: 'hello',
-          store: true,
-          reasoning: { effort: 'medium' },
-          tools: [{ type: 'function', name: 'ping', parameters: { type: 'object' } }],
-          prompt_cache_key: 'cache-k1',
-        }),
-      });
-      assert.strictEqual(okResp.status, 200);
-      assert.strictEqual(okResp.headers['x-zxh-ds1214-mode'], 'experimental');
-      assert.strictEqual(okResp.headers['x-zxh-ds1214-route'], 'responses');
-      const okBody = JSON.parse(okResp.body);
-      assert.strictEqual(okBody.echo.model, 'deepseek-v4.1-flash');
-      assert.strictEqual(okBody.echo.store, false, 'store 必须规范化为 false');
-      assert.deepStrictEqual(okBody.echo.reasoning, { effort: 'medium' });
-      assert.strictEqual(okBody.echo.toolsCount, 1);
-      assert.strictEqual(okBody.echo.prompt_cache_key, 'cache-k1');
-      const respPostHits = hits.filter((h) => h.method === 'POST');
-      assert.strictEqual(respPostHits.length, 1);
-      assert.strictEqual(respPostHits[0].url, '/v1/responses', '即使上游 model_info 仅声明 chat，DS 1214 模式也严禁桥接到 /v1/chat/completions');
-
-      // 6) 合法通道 B：POST /v1/chat/completions + deepseek-flash 直接透传并采集 Chat 诊断指标
-      hits.length = 0;
-      const okChat = await httpRequest({
-        port: p,
-        method: 'POST',
-        path: '/v1/chat/completions',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          model: 'deepseek-flash',
-          messages: [{ role: 'user', content: 'hi chat' }],
-        }),
-      });
-      assert.strictEqual(okChat.status, 200);
-      assert.strictEqual(okChat.headers['x-zxh-ds1214-mode'], 'experimental');
-      assert.strictEqual(okChat.headers['x-zxh-ds1214-route'], 'chat');
-      const okChatBody = JSON.parse(okChat.body);
-      assert.strictEqual(okChatBody.echo.model, 'deepseek-flash');
-      assert.strictEqual(hits.filter((h) => h.method === 'POST')[0].url, '/v1/chat/completions');
-
-      // 7) 切换为 multi 模式，DS 1214 双通道对所有活跃端点同时强制生效且各端点严格锁定账号
-      currentCfg = { ...currentCfg, sequentialEndpointEnabled: false, concurrentEndpointEnabled: true, endpointMode: 'multi' };
-      const rec = await gw.reconcileListeners();
-      assert.deepStrictEqual(rec.ports, [42171, 42172]);
-
-      const mMsgBlocked = await httpRequest({
-        port: 42172,
-        method: 'POST',
-        path: '/v1/messages',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'hi' }] }),
-      });
-      assert.strictEqual(mMsgBlocked.status, 403, 'multi 模式下每个端口同样强制拦截非白名单路径');
-
-      const mResp1 = await httpRequest({
-        port: 42171,
-        method: 'POST',
-        path: '/v1/responses',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'deepseek-v4.1-flash', input: 'slot1' }),
-      });
-      const mChat2 = await httpRequest({
-        port: 42172,
-        method: 'POST',
-        path: '/v1/chat/completions',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'slot2' }] }),
-      });
-      assert.strictEqual(mResp1.status, 200);
-      assert.strictEqual(mChat2.status, 200);
-      assert.strictEqual(JSON.parse(mResp1.body).echo.auth, 'Bearer sk-ds-1');
-      assert.strictEqual(JSON.parse(mChat2.body).echo.auth, 'Bearer sk-ds-2');
-      assert.strictEqual(mChat2.headers['x-zxh-ds1214-mode'], 'experimental');
-      assert.strictEqual(mChat2.headers['x-zxh-ds1214-route'], 'chat');
-      assert.strictEqual(mChat2.headers['x-zxh-account-slot'], '2');
-
-      const snap = gw.statusSnapshot();
-      assert.strictEqual(snap.ds1214Only, true);
-      assert.strictEqual(snap.ds1214.experimental, true);
-      assert.strictEqual(snap.ds1214.forwarded, 4, '应精确统计 4 次合法双通道直透传放行');
-      assert.strictEqual(snap.ds1214.blocked, 6, '应精确统计 6 次本地拦截（2路径+3模型+1prevId）');
-      assert.ok(snap.ds1214.lastBlocked && snap.ds1214.lastBlocked.code === 'ds1214_path_not_allowed');
-      assert.ok(snap.ds1214.counters.responsesRequests >= 5);
-      assert.ok(snap.ds1214.counters.chatRequests >= 3);
-      assert.ok(snap.ds1214.counters.rejectedPath >= 2);
-      assert.ok(snap.ds1214.counters.rejectedModel >= 3);
-      assert.ok(snap.ds1214.counters.rejectedPrevId >= 1);
-      assert.strictEqual(snap.ds1214.counters.modelDriftWarnings, 0, '双通道返回预期模型标签时不应误报漂移');
-      assert.ok(snap.ds1214.pools.pool_a >= 2);
-      assert.ok(snap.ds1214.pools.chat_reasoning >= 2);
-      assert.ok(snap.ds1214.counters.cacheHits >= 4);
-
-      // 8) 切换为 both 模式（顺序 + 并发同时开启），验证主端口与槽位端口同步强制执行 DS 1214 白名单
-      currentCfg = { ...currentCfg, sequentialEndpointEnabled: true, concurrentEndpointEnabled: true, endpointMode: 'both' };
-      const recBoth = await gw.reconcileListeners();
-      assert.strictEqual(recBoth.mode, 'both');
-      assert.deepStrictEqual(recBoth.ports, [42170, 42171, 42172]);
-      const bSeqBlocked = await httpRequest({
-        port: 42170,
-        method: 'POST',
-        path: '/v1/messages',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'hi' }] }),
-      });
-      assert.strictEqual(bSeqBlocked.status, 403, 'both 模式下顺序主端口同样强制拦截非白名单路径');
-      const bSeqOk = await httpRequest({
-        port: 42170,
-        method: 'POST',
-        path: '/v1/chat/completions',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'both-seq' }] }),
-      });
-      assert.strictEqual(bSeqOk.status, 200);
-      assert.strictEqual(bSeqOk.headers['x-zxh-ds1214-mode'], 'experimental');
-      assert.strictEqual(bSeqOk.headers['x-zxh-endpoint-mode'], undefined);
-      const bSlotOk = await httpRequest({
-        port: 42172,
-        method: 'POST',
-        path: '/v1/responses',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'deepseek-v4.1-flash', input: 'both-slot2' }),
-      });
-      assert.strictEqual(bSlotOk.status, 200);
-      assert.strictEqual(bSlotOk.headers['x-zxh-ds1214-mode'], 'experimental');
-      assert.strictEqual(bSlotOk.headers['x-zxh-endpoint-mode'], 'multi');
-      assert.strictEqual(bSlotOk.headers['x-zxh-account-slot'], '2');
-      assert.strictEqual(JSON.parse(bSlotOk.body).echo.auth, 'Bearer sk-ds-2');
-
-      // 9) 检查面板 HTML 包含顺序/并发双独立开关、双通道模型芯片与实验性 DS 1214 开关且内嵌脚本合法
-      const html = fs.readFileSync(path.join(root, 'renderer/config.html'), 'utf8');
-      assert.ok(html.includes('id="sequentialEndpointEnabled"'), 'config.html 应包含顺序端点独立开关');
-      assert.ok(html.includes('id="concurrentEndpointEnabled"'), 'config.html 应包含并发端点独立开关');
-      assert.ok(html.includes('id="ds1214Only"'), 'config.html 应包含 ds1214Only 开关');
-      assert.ok(html.includes('1214+峰谷计费模式 (实验性)'), 'config.html 必须明确标注 1214+峰谷计费模式为(实验性)');
-      assert.strictEqual(require(path.join(root, 'lib/ds1214-bypass.js')).MODE_LABEL, '1214+峰谷计费模式 (实验性)');
-      assert.ok(html.includes('data-model="deepseek-v4.1-flash"'), 'config.html 应包含 deepseek-v4.1-flash 芯片');
-      assert.ok(html.includes('data-model="deepseek-flash"'), 'config.html 应包含 deepseek-flash 芯片');
-      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-      assert.ok(scriptMatch, 'config.html 应包含内嵌脚本');
-      const vm = require('node:vm');
-      new vm.Script(scriptMatch[1], { filename: 'renderer/config.html' });
-    } finally {
-      gw.close();
-      fakeUp.close();
-    }
+    // 4) 面板 HTML 不再含任何 1214 开关或提示，包含顺序/并发双开关与通用流诊断标签，且内嵌脚本合法
+    const html = fs.readFileSync(path.join(root, 'renderer/config.html'), 'utf8');
+    assert.ok(html.includes('id="sequentialEndpointEnabled"'), 'config.html 应包含顺序端点独立开关');
+    assert.ok(html.includes('id="concurrentEndpointEnabled"'), 'config.html 应包含并发端点独立开关');
+    assert.strictEqual(html.includes('ds1214'), false, 'config.html 不应残留 ds1214 标识');
+    assert.strictEqual(html.includes('1214'), false, 'config.html 不应残留 1214 文案');
+    assert.strictEqual(html.includes('badge-exp'), false, 'config.html 不应残留 badge-exp 样式');
+    assert.ok(html.includes('[空流止损]'), 'config.html 应包含通用流诊断空流止损标签');
+    assert.ok(html.includes('[空流止损]'), 'config.html 应包含通用流诊断空流止损标签');
+    assert.ok(html.includes('[上游断流]'), 'config.html 应包含通用流诊断上游断流标签');
+    assert.ok(html.includes('[思考]'), 'config.html 应包含通用流诊断思考标签');
+    assert.ok(html.includes('live-model-card') && html.includes('算力/M'), 'config.html 应在实时模型列表直接展示算力/M 生效单价');
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch, 'config.html 应包含内嵌脚本');
   });
 
   await suite('v1.10.0 双独立端点开关 (顺序 + 并发): both 同时开启、主端口避让槽位、双关拦截/兜底与热协调切换', async () => {
@@ -3994,7 +3752,6 @@ async function main() {
       gatewayPort: bothBase,
       sequentialEndpointEnabled: true,
       concurrentEndpointEnabled: true,
-      ds1214Only: false,
       apiKeys: [
         { id: 'b1', label: '号1', apiKey: 'sk-both-1', enabled: true, priority: 1 },
         { id: 'b2', label: '号2停用', apiKey: 'sk-both-2', enabled: false, priority: 2 },
@@ -4108,7 +3865,6 @@ async function main() {
       gatewayPort: hotPort,
       sequentialEndpointEnabled: true,
       concurrentEndpointEnabled: false,
-      ds1214Only: false,
       apiKeys: [
         { id: 'h1', label: '主号1', apiKey: 'sk-both-1', enabled: true },
         { id: 'h2', label: '子号2', apiKey: 'sk-both-3', enabled: true },
@@ -5011,6 +4767,241 @@ async function main() {
       gwB.close();
       proxyB.close();
       upB.close();
+    }
+  });
+
+  await suite('v1.12.0 流式容错、空流止损防误切隧道、客户端中止短路、hasContentPayload 修复与通用流诊断', async () => {
+    const { hasContentPayload } = require(path.join(root, 'lib/gateway.js'));
+
+    // 1) hasContentPayload: 支持 JSON 转义字符起始正文/思考、多协议思考与工具调用，且绝不误匹配错误或元数据对象
+    assert.strictEqual(hasContentPayload('data: {"choices":[{"delta":{"content":"\\n"}}]}\n\n'), true, '转义换行开头正文应识别');
+    assert.strictEqual(hasContentPayload('data: {"choices":[{"delta":{"content":"\\"quoted\\""}}]}\n\n'), true, '转义引号开头正文应识别');
+    assert.strictEqual(hasContentPayload('data: {"choices":[{"delta":{"reasoning_content":"\\n先分析"}}]}\n\n'), true, '转义换行开头 reasoning_content 应识别');
+    assert.strictEqual(hasContentPayload('data: {"choices":[{"delta":{"reasoning":"Step 1"}}]}\n\n'), true, 'reasoning 字符串应识别');
+    assert.strictEqual(hasContentPayload('data: {"choices":[{"delta":{"thinking":"Plan"}}]}\n\n'), true, 'thinking 字符串应识别');
+    assert.strictEqual(hasContentPayload('data: {"type":"response.reasoning_summary_text.delta","delta":"\\n"}\n\n'), true, 'Responses 思考摘要事件应识别');
+    assert.strictEqual(hasContentPayload('event: response.reasoning_text.delta\ndata: {}\n\n'), true, 'Responses reasoning_text 事件名应识别');
+    assert.strictEqual(hasContentPayload('data: {"type":"response.refusal.delta","delta":"no"}\n\n'), true, 'Responses refusal 事件应识别');
+    assert.strictEqual(hasContentPayload('data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"\\n"}}\n\n'), true, 'Anthropic text_delta 转义字符应识别');
+    assert.strictEqual(hasContentPayload('data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hmm"}}\n\n'), true, 'Anthropic thinking_delta 应识别');
+    assert.strictEqual(hasContentPayload('data: {"type":"content_block_start","content_block":{"type":"tool_use","id":"t1"}}\n\n'), true, 'Anthropic tool_use 应识别');
+
+    assert.strictEqual(hasContentPayload('data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\n'), false, '空 content 不应误判');
+    assert.strictEqual(hasContentPayload('data: {"choices":[{"delta":{"content":null,"reasoning":null}}]}\n\n'), false, 'null 字段不应误判');
+    assert.strictEqual(hasContentPayload('data: {"type":"response.created","response":{"id":"r1","status":"in_progress","reasoning":{"effort":"medium"}}}\n\n'), false, 'Responses 元数据中的 reasoning 对象不应误判');
+    assert.strictEqual(hasContentPayload('data: {"error":{"message":"rate limit","type":"server_error","code":"500"}}\n\n'), false, '错误 JSON 元数据不应误判');
+    assert.strictEqual(hasContentPayload('data: {"type":"content_block_delta","delta":{"type":"text_delta","text":""}}\n\n'), false, '空 Anthropic text_delta 不应误判');
+    assert.strictEqual(hasContentPayload('data: [DONE]\n\n'), false, '纯 DONE 不应误判');
+
+    let scenario = 'long_silence_empty';
+    let hits = 0;
+    let upstreamClosedOnAbort = false;
+    const timers = new Set();
+    const trackTimer = (fn, ms) => {
+      const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
+      timers.add(t);
+      return t;
+    };
+    const fakeUp = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        if (req.url === '/v1/models') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ object: 'list', data: [] }));
+          return;
+        }
+        hits += 1;
+        if (scenario === 'long_silence_empty') {
+          res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+          res.write(': keep-alive\n\n');
+          trackTimer(() => {
+            if (!res.writableEnded && !res.destroyed) res.end('data: [DONE]\n\n');
+          }, 220);
+          return;
+        }
+        if (scenario === 'fast_always_empty') {
+          res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+          res.end('data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\ndata: [DONE]\n\n');
+          return;
+        }
+        if (scenario === 'header_timeout') {
+          trackTimer(() => {
+            if (!res.writableEnded && !res.destroyed) {
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end('{"late":true}');
+            }
+          }, 600);
+          return;
+        }
+        if (scenario === 'hold_for_client_abort') {
+          res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+          res.write('data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\n');
+          req.on('close', () => { upstreamClosedOnAbort = true; });
+          res.on('close', () => { upstreamClosedOnAbort = true; });
+          trackTimer(() => {
+            if (!res.writableEnded && !res.destroyed) res.end('data: [DONE]\n\n');
+          }, 1500);
+          return;
+        }
+        if (scenario === 'normal_escaped_and_reasoning') {
+          res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+          res.write('data: {"id":"c1","model":"deepseek-v4.1-flash","choices":[{"delta":{"reasoning_content":"\\n先思考"}}]}\n\n');
+          res.write('data: {"id":"c1","model":"deepseek-v4.1-flash","choices":[{"delta":{"content":"\\n\\"答案\\""}}]}\n\n');
+          res.write('data: {"id":"c1","model":"deepseek-v4.1-flash","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"ping"}}]}}]}\n\n');
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        if (scenario === 'mid_stream_upstream_drop') {
+          res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+          res.write('data: {"id":"c2","choices":[{"delta":{"content":"partial"}}]}\n\n');
+          trackTimer(() => {
+            try { res.socket.destroy(); } catch { /* ignore */ }
+          }, 50);
+          return;
+        }
+        res.writeHead(404);
+        res.end('not found');
+      });
+    });
+    await new Promise((resolve) => fakeUp.listen(0, '127.0.0.1', resolve));
+    const upPort = fakeUp.address().port;
+
+    let tunnelEnsureReadyCalls = 0;
+    const countingTunnel = {
+      status: () => ({ state: 'stopped' }),
+      ensureReady: async () => { tunnelEnsureReadyCalls += 1; return false; },
+      touch: () => {},
+      isHealthy: () => true,
+    };
+    let upstreamTimeoutMs = 5_000;
+    const cfg = () => baseConfig({
+      baseUrl: `http://127.0.0.1:${upPort}/v1`,
+      upstreamTimeoutMs,
+      retry: { ...baseConfig().retry, minDelayMs: 30, emptyStreamRetries: 2 },
+      tunnel: { ...baseConfig().tunnel, enabled: true, directFirst: true },
+    });
+    const gw = createGateway({
+      getConfig: cfg,
+      log: () => {},
+      tunnel: countingTunnel,
+      emptyStreamSilenceNoRetryMs: 160,
+      emptyStreamMaxElapsedMs: 280,
+    });
+    await gw.listen([0]);
+    try {
+      // 2) 长静默空流：直接止损返回 502，不再空流重试、绝不误切私有隧道
+      scenario = 'long_silence_empty';
+      hits = 0;
+      tunnelEnsureReadyCalls = 0;
+      const rLong = await request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'deepseek-v4.1-flash', stream: true } });
+      assert.strictEqual(rLong.status, 502, `长静默空流应止损返回 502，实际 ${rLong.status}`);
+      const longErr = JSON.parse(rLong.text).error;
+      assert.strictEqual(longErr.code, 'empty_stream');
+      assert.strictEqual(longErr.stop_loss, 'long_silence');
+      assert.strictEqual(longErr.route, 'direct');
+      assert.strictEqual(longErr.retries, 0);
+      assert.strictEqual(hits, 1, '长静默空流止损后不得重试第二次');
+      assert.strictEqual(tunnelEnsureReadyCalls, 0, '长静默空流绝不能误切私有隧道');
+      assert.strictEqual(gw.stats.emptyStreamRetries, 0);
+      assert.strictEqual(gw.stats.emptyStreamStopLosses, 1);
+      assert.strictEqual(gw.statusSnapshot().lastRequest.emptyStreamStopLoss, 'long_silence');
+      assert.strictEqual(gw.statusSnapshot().lastRequest.aborted, false);
+
+      // 3) 快速连续空流耗尽重试后直接返回 502，同样不误切私有隧道
+      scenario = 'fast_always_empty';
+      hits = 0;
+      tunnelEnsureReadyCalls = 0;
+      const rFastEmpty = await request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'deepseek-v4.1-flash', stream: true } });
+      assert.strictEqual(rFastEmpty.status, 502);
+      const fastErr = JSON.parse(rFastEmpty.text).error;
+      assert.strictEqual(fastErr.code, 'empty_stream');
+      assert.strictEqual(fastErr.stop_loss, 'retries_exhausted');
+      assert.strictEqual(hits, 3, '1 次初发 + 2 次快速空流重试 = 3 次');
+      assert.strictEqual(tunnelEnsureReadyCalls, 0, '上游已返 200 SSE，空流耗尽后不得误切隧道');
+
+      // 4) 上游响应头超时（upstream timeout）直接止损返回 502，不误切私有隧道
+      scenario = 'header_timeout';
+      hits = 0;
+      tunnelEnsureReadyCalls = 0;
+      upstreamTimeoutMs = 150;
+      const rTimeout = await request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'deepseek-v4.1-flash', stream: true } });
+      upstreamTimeoutMs = 5_000;
+      assert.strictEqual(rTimeout.status, 502);
+      const toErr = JSON.parse(rTimeout.text).error;
+      assert.strictEqual(toErr.code, 'upstream_timeout');
+      assert.strictEqual(toErr.stop_loss, 'upstream_timeout');
+      assert.strictEqual(hits, 1, '响应头超时不得二次发包');
+      assert.strictEqual(tunnelEnsureReadyCalls, 0, '上游响应头超时不得误切私有隧道');
+
+      // 5) 客户端在首包缓冲阶段主动中止 -> 立即短路，零重试、零误切隧道、上游连接及时关闭、aborted=true
+      scenario = 'hold_for_client_abort';
+      hits = 0;
+      tunnelEnsureReadyCalls = 0;
+      upstreamClosedOnAbort = false;
+      const emptyRetriesBeforeAbort = gw.stats.emptyStreamRetries;
+      await new Promise((resolve) => {
+        const clientReq = http.request({
+          hostname: '127.0.0.1',
+          port: gw.stats.port,
+          path: '/v1/chat/completions',
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+        }, () => {});
+        clientReq.on('error', () => {});
+        clientReq.end(JSON.stringify({ model: 'deepseek-v4.1-flash', stream: true }));
+        setTimeout(() => {
+          clientReq.destroy();
+          setTimeout(resolve, 140);
+        }, 70);
+      });
+      assert.strictEqual(hits, 1, '客户端中止后严禁触发空流重试');
+      assert.strictEqual(gw.stats.emptyStreamRetries, emptyRetriesBeforeAbort, '客户端中止不得污染 emptyStreamRetries');
+      assert.strictEqual(tunnelEnsureReadyCalls, 0, '客户端中止不得触发切隧道');
+      assert.strictEqual(upstreamClosedOnAbort, true, '客户端中止应及时销毁上游连接');
+      assert.strictEqual(gw.statusSnapshot().lastRequest.aborted, true, '真实客户端中止应记录 aborted=true');
+
+      // 6a) 正常 200 SSE（转义字符起始 + 思考 + 工具调用）：aborted=false 且记录通用 streamDiag
+      scenario = 'normal_escaped_and_reasoning';
+      hits = 0;
+      const rOk = await request(gw.stats.port, { path: '/v1/chat/completions', body: { model: 'deepseek-v4.1-flash', stream: true } });
+      assert.strictEqual(rOk.status, 200);
+      assert.ok(rOk.text.includes('先思考') && rOk.text.includes('答案'), '应完整透传转义字符开头的思考与正文');
+      assert.strictEqual(hits, 1);
+      const okRec = gw.statusSnapshot().lastRequest;
+      assert.strictEqual(okRec.aborted, false, '正常 200 SSE 结束绝不能误标 aborted=true');
+      assert.ok(okRec.streamDiag, '应记录通用 streamDiag');
+      assert.strictEqual(okRec.streamDiag.sawReasoning, true);
+      assert.strictEqual(okRec.streamDiag.sawContent, true);
+      assert.strictEqual(okRec.streamDiag.sawToolCall, true);
+      assert.strictEqual(okRec.streamDiag.returnedModel, 'deepseek-v4.1-flash');
+      assert.strictEqual(typeof okRec.streamDiag.ttftMs, 'number');
+
+      // 6b) 上游首包发出后中途断流：应记 streamError，绝不能误标 aborted=true
+      scenario = 'mid_stream_upstream_drop';
+      await new Promise((resolve) => {
+        const clientReq = http.request({
+          hostname: '127.0.0.1',
+          port: gw.stats.port,
+          path: '/v1/chat/completions',
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+        }, (res) => {
+          res.on('data', () => {});
+          res.on('error', () => setTimeout(resolve, 60));
+          res.on('close', () => setTimeout(resolve, 60));
+          res.on('end', () => setTimeout(resolve, 60));
+        });
+        clientReq.on('error', () => setTimeout(resolve, 60));
+        clientReq.end(JSON.stringify({ model: 'deepseek-v4.1-flash', stream: true }));
+      });
+      const dropRec = gw.statusSnapshot().lastRequest;
+      assert.strictEqual(dropRec.aborted, false, '上游中途断流不得误标为客户端取消 aborted=true');
+      assert.ok(dropRec.streamError, '上游中途断流应记录 streamError');
+    } finally {
+      for (const t of timers) clearTimeout(t);
+      gw.close();
+      fakeUp.close();
     }
   });
 

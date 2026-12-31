@@ -360,7 +360,7 @@ function stableJson(value) {
   try { return JSON.stringify(value ?? null); } catch { return ''; }
 }
 
-/** 判断面板保存后哪些层需要重启；仅改策略/自动优先级/API池/限流/脱敏/DS1214 时热生效，切换单多端点或槽位仅协调监听，绝不打断已连通的隧道与额度缓存。 */
+/** 判断面板保存后哪些层需要重启；仅改策略/自动优先级/API池/限流/脱敏时热生效，切换单多端点或槽位仅协调监听，绝不打断已连通的隧道与额度缓存。 */
 function classifyConfigChanges(prevCfg, nextCfg) {
   if (!prevCfg || !nextCfg) {
     return {
@@ -454,7 +454,6 @@ function providerConfigText(port) {
   const snap = gateway && typeof gateway.statusSnapshot === 'function' ? gateway.statusSnapshot() : null;
   const switches = resolveEndpointSwitches(snap || config || {});
   const mode = switches.endpointMode;
-  const ds1214Only = Boolean((snap && snap.ds1214Only) || (config && config.ds1214Only));
   const explicitPort = Number(port) > 0 ? Number(port) : 0;
   const configuredPort = (config && Number(config.gatewayPort) > 0) ? Number(config.gatewayPort) : 41900;
 
@@ -492,13 +491,9 @@ function providerConfigText(port) {
       desc,
       ...seqLines,
       ...activeLines,
-      ds1214Only
-        ? '当前模式: 1214+峰谷计费模式 (实验性) 已开启 · 双通道锁定：OpenAI Responses 用 deepseek-v4.1-flash（1214 + 峰谷半价），Chat Completions 用 deepseek-flash（禁用自动桥接与交叉组合）'
-        : 'API 风格: 建议优先选择 Chat Completions（上游支持与缓存更完善；网关仍兼容 OpenAI Responses 自动桥接）',
+      'API 风格: 建议优先选择 Chat Completions（上游支持与缓存更完善；网关仍兼容 OpenAI Responses 自动桥接）',
       '认证: 无 API Key（留空/免密钥）',
-      ds1214Only
-        ? '模型示例: deepseek-v4.1-flash（OpenAI Responses · 1214 + 峰谷半价）, deepseek-flash（Chat Completions · 1214 固定价）'
-        : '模型示例: minimax-m4, glm-5.4, step-5, deepseek-v4.1-flash（分时峰谷）',
+      '模型示例: minimax-m4, glm-5.4, step-5, deepseek-v4.1-flash（分时峰谷）',
       '设置 → 模型 → 添加服务 → 自定义端点；按需填入顺序或并发 Base URL，认证留空，点击获取列表并保存。',
     ].join('\n');
   }
@@ -508,8 +503,8 @@ function providerConfigText(port) {
     ? getMultiEndpointSlots(config).find((s) => s.port === explicitPort)
     : null;
   const nameLine = matchedSlot
-    ? `名称: 智小航 并发 #${matchedSlot.slotNumber} ${matchedSlot.label || ''}${ds1214Only ? ' · 1214+峰谷计费 (实验性)' : ''}`.trim()
-    : (ds1214Only ? '名称: 智小航 顺序（1214+峰谷计费模式 · 实验性）' : '名称: 智小航（顺序端点）');
+    ? `名称: 智小航 并发 #${matchedSlot.slotNumber} ${matchedSlot.label || ''}`.trim()
+    : '名称: 智小航（顺序端点）';
   return [
     'PI-Desktop 可编辑兼容服务',
     nameLine,
@@ -517,13 +512,9 @@ function providerConfigText(port) {
     ...(matchedSlot
       ? [`账号锁定: 并发端口 :${chosen} 严格锁定账号 #${matchedSlot.slotNumber} (${matchedSlot.label || matchedSlot.id})，不切号、不分流、独立限流`]
       : ['端点类型: 顺序端点（主端口多号池自动轮询/切号/按额度调度）']),
-    ds1214Only
-      ? 'API 风格: OpenAI Responses（填 deepseek-v4.1-flash，1214 + 峰谷半价）或 Chat Completions（填 deepseek-flash）；1214+峰谷计费模式 (实验性) 已禁用自动桥接并拦截交叉组合'
-      : 'API 风格: 建议优先选择 Chat Completions（上游支持与缓存更完善；网关仍兼容 OpenAI Responses 自动桥接）',
+    'API 风格: 建议优先选择 Chat Completions（上游支持与缓存更完善；网关仍兼容 OpenAI Responses 自动桥接）',
     '认证: 无 API Key（留空/免密钥）',
-    ds1214Only
-      ? '模型示例: deepseek-v4.1-flash（Responses 通道）, deepseek-flash（Chat 通道）— 其余模型/路径或交叉组合将被拦截'
-      : '模型示例: minimax-m4, glm-5.4, step-5, deepseek-v4.1-flash（分时峰谷）',
+    '模型示例: minimax-m4, glm-5.4, step-5, deepseek-v4.1-flash（分时峰谷）',
     '设置 → 模型 → 添加服务 → 自定义端点；粘贴 Base URL，认证留空，点击获取列表并保存。',
     '模型高级里可改上下文窗口、最大输出、推理档位和“发送 reasoning_effort”。',
     '插件不再提供只读模型；若仍看到旧的“南航智小航”，请停用它。',
@@ -554,17 +545,13 @@ function registerCommands() {
         : (endpointMode === 'multi'
           ? `智小航网关 [仅并发 · 顺序口 :${snapshot.configuredPort} 已关闭] ${ports.length ? ports.map((p) => `127.0.0.1:${p}`).join(', ') : '(无活跃监听端口)'}`
           : `智小航网关 [顺序端点] 127.0.0.1:${snapshot.port}`);
-      const ds = snapshot.ds1214 || {};
-      const dsText = snapshot.ds1214Only
-        ? `\n1214+峰谷计费模式 (实验性): 已开启（deepseek-v4.1-flash × /v1/responses 峰谷半价 + deepseek-flash × /v1/chat/completions · 放行 ${ds.forwarded || 0} / 拦截 ${ds.blocked || 0}）`
-        : '';
       const poolSummary = endpointMode === 'both'
         ? `${pool.active} 个账号（顺序口自动切换 ${pool.failovers || 0} 次；并发口按槽位严格锁定）`
         : (endpointMode === 'multi'
           ? `${pool.active} 个账号独立映射（严格锁定对应账号，不切号）`
           : `${pool.active} 个启用（额度切换 ${pool.failovers || 0} 次）`);
       await toast(
-        `${endpointHeader} · 限流 ${snapshot.rateLimit.rpm}RPM（排队 ${snapshot.rateLimit.waiting}）${cbText}${dsText}\n`
+        `${endpointHeader} · 限流 ${snapshot.rateLimit.rpm}RPM（排队 ${snapshot.rateLimit.waiting}）${cbText}\n`
         + `后端 API 池: ${poolSummary} · 选路规则: ${routeRuleText}\n`
         + `隧道 ${t.state}${t.pid ? ` (pid ${t.pid})` : ''}${t.external ? ' [复用外部实例]' : ''} · 闲置 ${Math.round((t.idleTimeoutMs || 0) / 60000)} 分钟自动关闭\n`
         + `${describeRoute()}\n`
@@ -814,8 +801,6 @@ async function onPanelInvoke(channel, payload) {
         sequentialEndpointEnabled: cfgSwitches.sequentialEndpointEnabled,
         concurrentEndpointEnabled: cfgSwitches.concurrentEndpointEnabled,
         endpointMode: cfgSwitches.endpointMode,
-        ds1214Only: Boolean(config && config.ds1214Only),
-        ds1214: { enabled: Boolean(config && config.ds1214Only), experimental: true, forwarded: 0, blocked: 0 },
         ports: [],
         endpoints: [],
         tunInterfaces: detectTunInterfaces(),
@@ -834,8 +819,6 @@ async function onPanelInvoke(channel, payload) {
       concurrentEndpointEnabled: snap.concurrentEndpointEnabled,
       endpointMode: snap.endpointMode,
       activeListenMode: snap.activeListenMode,
-      ds1214Only: snap.ds1214Only,
-      ds1214: snap.ds1214,
       endpoints: snap.endpoints || [],
       rpm: snap.rateLimit.rpm,
       waiting: snap.rateLimit.waiting,
@@ -1150,30 +1133,15 @@ function onContextCardItems(input) {
       : (isMultiOnly
         ? (zh ? `并发端点运行中 ${formatPortsList(multiPorts)}` : `Concurrent ${formatPortsList(multiPorts)}`)
         : (zh ? `顺序端点运行中 :${snap.port}` : `Sequential :${snap.port}`));
-    const dsSuffixZh = snap.ds1214Only ? ' · 1214+峰谷计费 (实验性)' : '';
-    const dsSuffixEn = snap.ds1214Only ? ' · 1214+Peak/Off-Peak (Exp)' : '';
     rows.push({
       id: 'gateway',
       title: gatewayTitle,
       detail: zh
-        ? `${routeLabel}${poolTextZh}${dsSuffixZh} · 限流 ${rl.admitted || 0}/${rpmCap} RPM${rl.waiting ? `（排队 ${rl.waiting}）` : ''} · 累计 ${snap.counters?.requests || 0} 请求`
-        : `${routeLabel}${poolTextEn}${dsSuffixEn} · ${rl.admitted || 0}/${rpmCap} RPM${rl.waiting ? ` (${rl.waiting} queued)` : ''} · ${snap.counters?.requests || 0} req(s)`,
+        ? `${routeLabel}${poolTextZh} · 限流 ${rl.admitted || 0}/${rpmCap} RPM${rl.waiting ? `（排队 ${rl.waiting}）` : ''} · 累计 ${snap.counters?.requests || 0} 请求`
+        : `${routeLabel}${poolTextEn} · ${rl.admitted || 0}/${rpmCap} RPM${rl.waiting ? ` (${rl.waiting} queued)` : ''} · ${snap.counters?.requests || 0} req(s)`,
       status: (ports.length === 0) ? 'failed' : (rl.waiting > 0 ? 'running' : 'completed'),
       onSelect: 'open_config',
     });
-
-    if (snap.ds1214Only) {
-      const ds = snap.ds1214 || {};
-      rows.push({
-        id: 'ds1214-mode',
-        title: zh ? '1214+峰谷计费模式 (实验性) · 已开启' : '1214 + Peak/Off-Peak Mode (Experimental) · ON',
-        detail: zh
-          ? `双通道锁定 deepseek-v4.1-flash×Responses + deepseek-flash×Chat · 放行 ${ds.forwarded || 0} · 拦截 ${ds.blocked || 0}`
-          : `Locked to deepseek-v4.1-flash×Responses + deepseek-flash×Chat · ${ds.forwarded || 0} forwarded · ${ds.blocked || 0} blocked`,
-        status: (ds.blocked || 0) > 0 ? 'running' : 'completed',
-        onSelect: 'open_config',
-      });
-    }
 
     const q = snap.quota;
     const qs = q && q.summary ? q.summary : null;
@@ -1436,7 +1404,7 @@ module.exports = {
 
     registerCommands();
     writeStatusFile();
-    log(`loaded · config=${config.source} · gatewayPort=${config.gatewayPort} · endpoints=seq:${config.sequentialEndpointEnabled ? 'on' : 'off'},con:${config.concurrentEndpointEnabled ? 'on' : 'off'}(${config.endpointMode}) · ds1214Only=${config.ds1214Only ? 'on(experimental)' : 'off'} · rpm=${config.rateLimit.rpm} · tunnel=${config.tunnel.enabled ? 'on-demand' : 'off'}`);
+    log(`loaded · config=${config.source} · gatewayPort=${config.gatewayPort} · endpoints=seq:${config.sequentialEndpointEnabled ? 'on' : 'off'},con:${config.concurrentEndpointEnabled ? 'on' : 'off'}(${config.endpointMode}) · rpm=${config.rateLimit.rpm} · tunnel=${config.tunnel.enabled ? 'on-demand' : 'off'}`);
 
     log('provider 声明已移除；用命令“显示可编辑兼容服务配置”在 PI-Desktop 中手动添加普通兼容服务');
   },

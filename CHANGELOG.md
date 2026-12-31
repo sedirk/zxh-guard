@@ -1,5 +1,19 @@
 # 变更记录
 
+## 1.12.0
+
+- **彻底移除「1214+峰谷计费模式 (实验性)」并保持旧配置向后兼容（`lib/ds1214-bypass.js` 已删除 + `lib/config.js` + `lib/config-admin.js` + `lib/gateway.js` + `main.js` + `renderer/config.html` + `config.example.json` + `manifest.json` + `README.md`）**：
+  - 鉴于智小航上游 `1214` 权重路由与思考池持续漂移，彻底删除实验性 `ds1214Only` 模块、双通道锁定拦截逻辑、配置面板开关/警告/专用芯片/诊断行、上下文浮卡状态行及全部 1214 提示文案。
+  - 旧版 `config.json` 中若残留 `ds1214Only` 字段，加载时静默忽略绝不报错，在配置面板执行保存时自动清理该废弃键。
+- **流式稳定性与诊断全面加固（`lib/gateway.js` + `renderer/config.html` + `test/run-tests.js`）**：
+  - **空流重试止损与防误切隧道**：按单次尝试时长与累计请求耗时引入空流止损阈值（默认单次静默 `>=15s` 或累计 `>=20s` 直接止损返回带 `stop_loss` / `attempt_ms` / `elapsed_ms` / `bytes` 诊断信息的 HTTP 502），避免上游长静默被重复重试导致连环超时或触发客户端二次发包；收到上游 `text/event-stream` 空流或上游响应头超时/长静默断连时，不再误判为校外网络故障而强切私有 VPN 隧道。
+  - **客户端中止立即短路与状态精准区分**：`pumpStream` / `pumpBridgedStream` 与 `readBody` 实时响应 `abort.signal` 并在客户端取消时立即销毁上游连接并短路返回，不再污染 `emptyStreamRetries` 或继续重试/切隧道；区分正常 200 完成（`finish` / `writableEnded`）、上游中途断流（`streamError`）与真实客户端取消（`aborted`），消除正常响应或上游断流被误标为 `[已取消]`。
+  - **`hasContentPayload` 转义字符与思考/工具事件修复 + 有界流内存**：支持 `\n`、`\"` 等 JSON 转义字符开头的正文与思考内容，补齐 `reasoning` / `thinking` / `partial_json`、OpenAI Responses `response.reasoning*.delta` / `refusal.delta` 及 Anthropic `text_delta` / `thinking_delta` / `tool_use` 识别（不误匹配对象元数据与错误响应）；`pumpStream` 首包写出后立即释放缓冲文本，避免长流内存持续增长。
+  - **通用流诊断遥测**：为所有模型与协议记录轻量 `streamDiag`（`ttfbMs` / `ttftMs` / `streamMs` / `bytes` / `chunks` / `sawReasoning` / `sawContent` / `sawToolCall` / `returnedModel`），并在配置面板「最近转发记录」中直观展示 `[首字...]`、`[思考]`、`[工具]`、`[空流重试]`、`[空流止损]`、`[上游断流]` 标签。
+- **实时模型列表直接展示精确生效单价（`lib/quota.js` + `renderer/config.html` + `test/run-tests.js`）**：
+  - `parseModelPricing()` 补齐 `cache_read_price` / `cache_write_price`、多档 `pricing_profile.tiers` 识别与 `1 元 = 100 算力值` 换算（`effectiveInputPoints` / `effectiveCacheReadPoints` / `effectiveOutputPoints`），并修复 `null` 未标价虚拟路由模型（如 `smart`）被误转为 `0` 的问题。
+  - 配置面板「列出当前上游全部可用模型」卡片直接以两行紧凑形式展示各模型当前实时生效的 **输入 / 缓读 / 输出 算力值/M**（含多档阶梯标识与免费/未标价区分），悬停 tooltip 同步补充 `¥/M`、基准目录价与阶梯明细，并在拉取后自动把实时单价同步到上方常用预设模型芯片与峰谷/加成提示栏。
+
 ## 1.11.4
 
 - **PI-Desktop `0.25.2` 默认适配：`/v1/models` 动态上下文窗口探测对齐（`lib/gateway.js` + `test/run-tests.js` + `manifest.json` + `README.md`）**：

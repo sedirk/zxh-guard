@@ -9,7 +9,6 @@
   "sequentialEndpointEnabled": true,
   "concurrentEndpointEnabled": false,
   "endpointMode": "single",
-  "ds1214Only": false,
   "rateLimit": {
     "rpm": 28,
     "windowMs": 60000
