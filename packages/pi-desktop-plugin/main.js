@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * zxh-nuaa-connect v2.0.0 — Thin PI-Desktop Bridge Plugin
+ * zxh-nuaa-connect v2.0.1 — Thin PI-Desktop Bridge Plugin
  *
  * Strictly decoupled from gateway/VPN internals:
  *   - Discovers the standalone zxh-nuaa-connect Core (Tauri 2 + Rust/Node) via core-runtime.json
@@ -160,7 +160,7 @@ function registerCommands() {
       const c = st.counters || {};
       const ports = Array.isArray(st.ports) && st.ports.length ? st.ports.map((p) => `:${p}`).join(', ') : `:${st.primaryPort || 41900}`;
       await toast(
-        `zxh-nuaa-connect v2.0.0 主核在线 · 端口 ${ports} (${st.endpointMode || 'single'})\n`
+        `zxh-nuaa-connect v2.0.1 主核在线 · 端口 ${ports} (${st.endpointMode || 'single'})\n`
         + `号池 ${st.apiPool ? st.apiPool.active : 0} 个可用 · 选路 ${st.lastRoute || 'auto'} · 统一校园 VPN ${t.state || 'stopped'}${t.pid ? ` (pid ${t.pid})` : ''}\n`
         + `请求 ${c.requests || 0} · 协议桥接 ${c.responsesBridged || 0} · 冷却转429 ${c.emptyStream429 || 0} · WAF自愈 ${c.wafAutoRecovered || 0}`,
         st.apiKeyPresent ? 'info' : 'warning',

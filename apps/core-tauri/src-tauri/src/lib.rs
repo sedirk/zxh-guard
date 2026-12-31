@@ -420,7 +420,7 @@ fn setup_system_tray(app: &AppHandle, state: Arc<CoreAppState>) -> tauri::Result
     let state_menu = Arc::clone(&state);
     TrayIconBuilder::with_id("zxh-nuaa-connect-tray")
         .icon(icon)
-        .tooltip("zxh-nuaa-connect v2.0.0 · 智小航 AI 网关 & 校园 VPN 主核")
+        .tooltip("zxh-nuaa-connect v2.0.1 · 智小航 AI 网关 & 校园 VPN 主核")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -558,7 +558,7 @@ pub fn run() {
             );
 
             let core_state = Arc::new(CoreAppState {
-                version: "2.0.0".to_string(),
+                version: "2.0.1".to_string(),
                 data_dir: data_dir.clone(),
                 app_root: app_root.clone(),
                 discovery_path: discovery_path.clone(),

@@ -137,10 +137,10 @@ pub struct VpnConfig {
     pub health_probe_interval_secs: u64,
     pub auto_reconnect: bool,
     pub max_reconnect_attempts: u32,
+    pub skip_domain_resource: bool,
     pub extra_args: Vec<String>,
     pub binary_path: String,
 }
-
 impl Default for VpnConfig {
     fn default() -> Self {
         Self {
@@ -159,6 +159,7 @@ impl Default for VpnConfig {
             health_probe_interval_secs: 45,
             auto_reconnect: true,
             max_reconnect_attempts: 5,
+            skip_domain_resource: false,
             extra_args: Vec::new(),
             binary_path: String::new(),
         }
@@ -224,6 +225,7 @@ struct InnerState {
     last_activity: Instant,
     last_activity_iso: Option<String>,
     last_real_ok: Option<Instant>,
+    last_port_ok: Option<Instant>,
     last_error: Option<String>,
     hint: Option<String>,
     reconnect_attempts: u32,
@@ -249,6 +251,7 @@ impl InnerState {
             last_activity: Instant::now(),
             last_activity_iso: None,
             last_real_ok: None,
+            last_port_ok: None,
             last_error: None,
             hint: None,
             reconnect_attempts: 0,
@@ -276,6 +279,16 @@ impl InnerState {
     }
 }
 
+#[derive(Debug, Clone)]
+struct CachedBinaryCheck {
+    configured_path: String,
+    resolved_path: Option<PathBuf>,
+    file_len: u64,
+    modified: Option<std::time::SystemTime>,
+    sha_ok: bool,
+    checked_at: Instant,
+}
+
 pub struct UnifiedVpnManager {
     data_dir: PathBuf,
     app_root: PathBuf,
@@ -283,6 +296,7 @@ pub struct UnifiedVpnManager {
     inner: RwLock<InnerState>,
     child: Mutex<Option<Child>>,
     op_lock: Mutex<()>,
+    binary_cache: std::sync::Mutex<Option<CachedBinaryCheck>>,
     proxy_mgr: SystemProxyManager,
     job_guard: Option<ChildJobGuard>,
 }
@@ -298,6 +312,7 @@ impl UnifiedVpnManager {
             inner: RwLock::new(InnerState::new(pac_url)),
             child: Mutex::new(None),
             op_lock: Mutex::new(()),
+            binary_cache: std::sync::Mutex::new(None),
             proxy_mgr,
             job_guard: ChildJobGuard::new(),
         });
@@ -311,10 +326,14 @@ impl UnifiedVpnManager {
 
     pub async fn reload_config(&self) {
         let cfg = load_vpn_config_from_disk(&self.data_dir);
-        let mut guard = self.config.write().await;
-        *guard = cfg;
+        {
+            let mut guard = self.config.write().await;
+            *guard = cfg;
+        }
+        if let Ok(mut cache) = self.binary_cache.lock() {
+            *cache = None;
+        }
     }
-
     pub async fn current_config(&self) -> VpnConfig {
         self.config.read().await.clone()
     }
@@ -343,11 +362,7 @@ impl UnifiedVpnManager {
         let (bin_path, sha_ok) = if let Some(ref p) = inner.active_binary {
             (Some(p.to_string_lossy().to_string()), inner.binary_sha_ok)
         } else {
-            let found = self.locate_zju_connect_sync(&cfg);
-            let ok = found
-                .as_deref()
-                .map(verify_zju_connect_sha256)
-                .unwrap_or(false);
+            let (found, ok) = self.resolve_binary_cached(&cfg);
             (found.map(|p| p.to_string_lossy().to_string()), ok)
         };
         let running = matches!(
@@ -418,40 +433,109 @@ impl UnifiedVpnManager {
         pinned: bool,
         force_restart: bool,
     ) -> Result<VpnSnapshot, String> {
+        // Lock-free fast path (no op_lock contention, no config.json disk reload) when already Ready.
+        if !force_restart {
+            let (is_ready, recently_verified) = {
+                let inner = self.inner.read().await;
+                let ok = inner.state == VpnState::Ready && inner.pid.is_some();
+                let recent = inner
+                    .last_port_ok
+                    .map(|t| t.elapsed() < Duration::from_secs(5))
+                    .unwrap_or(false);
+                (ok, recent)
+            };
+            if is_ready {
+                let child_alive = {
+                    let mut child_guard = self.child.lock().await;
+                    match child_guard.as_mut() {
+                        Some(c) => matches!(c.try_wait(), Ok(None)),
+                        None => false,
+                    }
+                };
+                if child_alive {
+                    let port_ok = if recently_verified {
+                        true
+                    } else {
+                        let http_port = self.config.read().await.http_port;
+                        tcp_port_open(http_port, Duration::from_millis(400)).await
+                    };
+                    if port_ok {
+                        {
+                            let mut inner = self.inner.write().await;
+                            if pinned {
+                                inner.pinned_by_user = true;
+                            }
+                            inner.last_activity = Instant::now();
+                            inner.last_activity_iso = Some(chrono::Utc::now().to_rfc3339());
+                            if !recently_verified {
+                                inner.last_port_ok = Some(Instant::now());
+                            }
+                        }
+                        return Ok(self.snapshot().await);
+                    }
+                }
+            }
+        }
+
         let _guard = self.op_lock.lock().await;
+        let effective_pinned = pinned || self.inner.read().await.pinned_by_user;
         self.reload_config().await;
 
         if force_restart {
             self.stop_locked(false).await?;
         } else {
-            // Fast path: if already Ready and port is live and child hasn't exited, just touch & return
-            let already_ready = {
+            let (alive, cur_state) = {
                 let mut child_guard = self.child.lock().await;
                 let alive = match child_guard.as_mut() {
                     Some(c) => matches!(c.try_wait(), Ok(None)),
                     None => false,
                 };
                 let inner = self.inner.read().await;
-                alive && inner.state == VpnState::Ready
+                (alive, inner.state)
             };
-            if already_ready {
+            if alive && cur_state == VpnState::Ready {
                 let http_port = self.config.read().await.http_port;
                 if tcp_port_open(http_port, Duration::from_millis(500)).await {
-                    let mut inner = self.inner.write().await;
-                    if pinned {
-                        inner.pinned_by_user = true;
+                    {
+                        let mut inner = self.inner.write().await;
+                        if effective_pinned {
+                            inner.pinned_by_user = true;
+                        }
+                        inner.last_activity = Instant::now();
+                        inner.last_activity_iso = Some(chrono::Utc::now().to_rfc3339());
+                        inner.last_port_ok = Some(Instant::now());
                     }
-                    inner.last_activity = Instant::now();
-                    inner.last_activity_iso = Some(chrono::Utc::now().to_rfc3339());
-                    drop(inner);
                     return Ok(self.snapshot().await);
                 }
                 // Port died under us -> tear down cleanly before restart
                 self.stop_locked(false).await?;
+            } else if alive && cur_state == VpnState::Degraded {
+                // Re-probe active Degraded child before tearing down so transient upstream blips recover in place
+                // instead of falling through into start_locked and failing with "port occupied".
+                let http_port = self.config.read().await.http_port;
+                if tcp_port_open(http_port, Duration::from_millis(500)).await {
+                    let probe = self.probe_live().await;
+                    if probe.ok {
+                        {
+                            let mut inner = self.inner.write().await;
+                            if effective_pinned {
+                                inner.pinned_by_user = true;
+                            }
+                            inner.last_activity = Instant::now();
+                            inner.last_activity_iso = Some(chrono::Utc::now().to_rfc3339());
+                            inner.last_port_ok = Some(Instant::now());
+                        }
+                        return Ok(self.snapshot().await);
+                    }
+                }
+                self.stop_locked(false).await?;
+            } else if alive {
+                // Cleanly stop any lingering child before spawning a fresh one to avoid self-port conflict
+                self.stop_locked(false).await?;
             }
         }
 
-        self.start_locked(pinned).await
+        self.start_locked(effective_pinned).await
     }
 
     pub async fn stop(self: &Arc<Self>) -> Result<VpnSnapshot, String> {
@@ -672,39 +756,10 @@ impl UnifiedVpnManager {
             ));
         }
 
-        let api_host = pac::normalize_domain(&cfg.api_base_url);
-        let merged_domains = pac::merge_campus_domains(&cfg.domains, api_host.as_deref());
-
         let mut cmd = Command::new(&bin);
-        cmd.arg("-protocol")
-            .arg("easyconnect")
-            .arg("-server")
-            .arg(&cfg.server)
-            .arg("-port")
-            .arg(cfg.port.to_string())
-            .arg("-username")
-            .arg(&cfg.student_id)
-            .arg("-password")
-            .arg(&cfg.password)
-            .arg("-disable-zju-config")
-            .arg("-remote-dns-server")
-            .arg("auto")
-            .arg("-http-bind")
-            .arg(format!("127.0.0.1:{}", cfg.http_port))
-            .arg("-socks-bind")
-            .arg(format!("127.0.0.1:{}", cfg.socks_port))
-            .arg("-custom-proxy-domain")
-            .arg(merged_domains.join(","));
-
-        if !cfg.bind_interface.trim().is_empty() {
-            cmd.arg("-bind-interface").arg(cfg.bind_interface.trim());
+        for arg in build_zju_connect_args(&cfg) {
+            cmd.arg(arg);
         }
-        for arg in &cfg.extra_args {
-            if !arg.trim().is_empty() {
-                cmd.arg(arg.trim());
-            }
-        }
-
         // Scrub proxy env vars so zju-connect connects directly to v.nuaa.edu.cn
         for key in [
             "HTTP_PROXY",
@@ -740,10 +795,10 @@ impl UnifiedVpnManager {
 
         // Attach async log readers to classify keepalive / multi-login kick in real time
         if let Some(stdout) = child.stdout.take() {
-            self.spawn_log_reader(stdout, cfg.password.clone(), cfg.student_id.clone());
+            self.attach_log_stream(stdout, cfg.password.clone(), cfg.student_id.clone());
         }
         if let Some(stderr) = child.stderr.take() {
-            self.spawn_log_reader(stderr, cfg.password.clone(), cfg.student_id.clone());
+            self.attach_log_stream(stderr, cfg.password.clone(), cfg.student_id.clone());
         }
 
         {
@@ -819,13 +874,13 @@ impl UnifiedVpnManager {
                 inner.consecutive_probe_failures = 0;
                 inner.keepalive_failures = 0;
                 inner.last_real_ok = Some(Instant::now());
+                inner.last_port_ok = Some(Instant::now());
                 inner.last_error = None;
                 inner.hint = None;
                 inner.push_log(format!(
                     "统一校园 VPN 就绪并通过真实链路探活 ({}ms, HTTP {:?})",
                     probe.latency_ms, probe.http_status
                 ));
-            } else {
                 // Port is up, process alive, but real campus probe failed -> explicitly Degraded (never fake Ready)
                 inner.state = VpnState::Degraded;
                 inner.consecutive_probe_failures = 1;
@@ -882,6 +937,7 @@ impl UnifiedVpnManager {
             inner.state = VpnState::Stopped;
             inner.keepalive_failures = 0;
             inner.consecutive_probe_failures = 0;
+            inner.last_port_ok = None;
             inner.started_at = None;
             if !released {
                 inner.hint = Some(format!(
@@ -902,12 +958,49 @@ impl UnifiedVpnManager {
         Ok(())
     }
 
-    fn spawn_log_reader<R>(&self, reader: R, password: String, student_id: String)
-    where
-        R: tokio::io::AsyncRead + Unpin + Send + 'static,
-    {
-        // Note: we can't hold &self across spawn, so callers use spawn_log_reader_arc below
-        drop((reader, password, student_id));
+    fn resolve_binary_cached(&self, cfg: &VpnConfig) -> (Option<PathBuf>, bool) {
+        let configured = cfg.binary_path.trim();
+        if let Ok(guard) = self.binary_cache.lock() {
+            if let Some(ref cached) = *guard {
+                if cached.configured_path == configured
+                    && cached.checked_at.elapsed() < Duration::from_secs(30)
+                {
+                    match &cached.resolved_path {
+                        Some(p) => {
+                            if let Ok(meta) = fs::metadata(p) {
+                                let mtime = meta.modified().ok();
+                                if meta.len() == cached.file_len && mtime == cached.modified {
+                                    return (Some(p.clone()), cached.sha_ok);
+                                }
+                            }
+                        }
+                        None => return (None, false),
+                    }
+                }
+            }
+        }
+        let found = self.locate_zju_connect_sync(cfg);
+        let (file_len, modified, sha_ok) = match &found {
+            Some(p) => {
+                let meta = fs::metadata(p).ok();
+                let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                let mtime = meta.and_then(|m| m.modified().ok());
+                let ok = verify_zju_connect_sha256(p);
+                (len, mtime, ok)
+            }
+            None => (0, None, false),
+        };
+        if let Ok(mut guard) = self.binary_cache.lock() {
+            *guard = Some(CachedBinaryCheck {
+                configured_path: configured.to_string(),
+                resolved_path: found.clone(),
+                file_len,
+                modified,
+                sha_ok,
+                checked_at: Instant::now(),
+            });
+        }
+        (found, sha_ok)
     }
 
     fn locate_zju_connect_sync(&self, cfg: &VpnConfig) -> Option<PathBuf> {
@@ -1009,6 +1102,49 @@ impl UnifiedVpnManager {
     }
 }
 
+pub fn build_zju_connect_args(cfg: &VpnConfig) -> Vec<String> {
+    let api_host = pac::normalize_domain(&cfg.api_base_url);
+    let merged_domains = pac::merge_campus_domains(&cfg.domains, api_host.as_deref());
+    let mut args = vec![
+        "-protocol".to_string(),
+        "easyconnect".to_string(),
+        "-server".to_string(),
+        cfg.server.clone(),
+        "-port".to_string(),
+        cfg.port.to_string(),
+        "-username".to_string(),
+        cfg.student_id.clone(),
+        "-password".to_string(),
+        cfg.password.clone(),
+        "-disable-zju-config".to_string(),
+    ];
+    if cfg.skip_domain_resource {
+        args.push("-skip-domain-resource".to_string());
+    }
+    args.extend([
+        "-remote-dns-server".to_string(),
+        "auto".to_string(),
+        "-http-bind".to_string(),
+        format!("127.0.0.1:{}", cfg.http_port),
+        "-socks-bind".to_string(),
+        format!("127.0.0.1:{}", cfg.socks_port),
+    ]);
+    if !merged_domains.is_empty() {
+        args.push("-custom-proxy-domain".to_string());
+        args.push(merged_domains.join(","));
+    }
+    if !cfg.bind_interface.trim().is_empty() {
+        args.push("-bind-interface".to_string());
+        args.push(cfg.bind_interface.trim().to_string());
+    }
+    for arg in &cfg.extra_args {
+        if !arg.trim().is_empty() {
+            args.push(arg.trim().to_string());
+        }
+    }
+    args
+}
+
 pub fn verify_zju_connect_sha256(path: &Path) -> bool {
     let Ok(bytes) = fs::read(path) else {
         return false;
@@ -1075,7 +1211,7 @@ async fn run_proxy_probe(cfg: &VpnConfig) -> ProbeOutcome {
 
     match client
         .get(&target)
-        .header("User-Agent", "zxh-nuaa-connect/2.0.0 (vpn-health-probe)")
+        .header("User-Agent", "zxh-nuaa-connect/2.0.1 (vpn-health-probe)")
         .send()
         .await
     {
@@ -1263,6 +1399,9 @@ pub fn parse_vpn_config_json(json: &serde_json::Value) -> VpnConfig {
         if let Some(ms) = tun.get("idleTimeoutMs").and_then(|v| v.as_u64()) {
             cfg.idle_timeout_ms = ms;
         }
+        if let Some(b) = tun.get("skipDomainResource").and_then(|v| v.as_bool()) {
+            cfg.skip_domain_resource = b;
+        }
         if let Some(arr) = tun.get("extraArgs").and_then(|v| v.as_array()) {
             cfg.extra_args = arr
                 .iter()
@@ -1345,6 +1484,9 @@ pub fn parse_vpn_config_json(json: &serde_json::Value) -> VpnConfig {
         }
         if let Some(ms) = vpn.get("idleTimeoutMs").and_then(|v| v.as_u64()) {
             cfg.idle_timeout_ms = ms;
+        }
+        if let Some(b) = vpn.get("skipDomainResource").and_then(|v| v.as_bool()) {
+            cfg.skip_domain_resource = b;
         }
         if let Some(arr) = vpn.get("extraArgs").and_then(|v| v.as_array()) {
             cfg.extra_args = arr
@@ -1476,5 +1618,33 @@ mod tests {
         assert_eq!(cfg.http_port, 13081);
         assert_eq!(cfg.health_probe_interval_secs, 30);
         assert!(!cfg.auto_reconnect);
+    }
+
+    #[test]
+    fn builds_zju_connect_args_with_comma_domains_and_optional_skip_resource() {
+        let mut cfg = VpnConfig::default();
+        cfg.student_id = "162010234".to_string();
+        cfg.password = "pw".to_string();
+        cfg.domains = vec!["nuaa.edu.cn".to_string(), "lib.nuaa.edu.cn".to_string()];
+        cfg.api_base_url = "https://token.nuaa.edu.cn/v1".to_string();
+        cfg.http_port = 11081;
+        cfg.socks_port = 11080;
+
+        let args = build_zju_connect_args(&cfg);
+        assert!(args.contains(&"-disable-zju-config".to_string()));
+        assert!(!args.contains(&"-skip-domain-resource".to_string()));
+        let idx = args
+            .iter()
+            .position(|a| a == "-custom-proxy-domain")
+            .expect("missing -custom-proxy-domain");
+        let joined = &args[idx + 1];
+        assert!(joined.contains("nuaa.edu.cn"));
+        assert!(joined.contains("lib.nuaa.edu.cn"));
+        assert!(joined.contains("token.nuaa.edu.cn"));
+        assert!(joined.contains(','));
+
+        cfg.skip_domain_resource = true;
+        let args_skip = build_zju_connect_args(&cfg);
+        assert!(args_skip.contains(&"-skip-domain-resource".to_string()));
     }
 }

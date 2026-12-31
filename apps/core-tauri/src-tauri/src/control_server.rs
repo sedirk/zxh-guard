@@ -56,6 +56,7 @@ async fn handle_conn(
     token: String,
     on_show_window: ShowWindowCallback,
 ) -> Result<(), ()> {
+    let _ = stream.set_nodelay(true);
     let mut buf = vec![0u8; 32 * 1024];
     let n = stream.read(&mut buf).await.map_err(|_| ())?;
     if n == 0 {
@@ -111,7 +112,7 @@ async fn handle_conn(
         let payload = json!({
             "ok": true,
             "service": "zxh-nuaa-connect-rust-core",
-            "version": "2.0.0",
+            "version": "2.0.1",
             "pid": std::process::id(),
             "vpnState": snap.state.as_str(),
             "vpnReady": snap.ready

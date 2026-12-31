@@ -2,7 +2,7 @@
 'use strict';
 
 /**
- * zxh-nuaa-connect v2.0.0 — Standalone Core Node Backend Entry
+ * zxh-nuaa-connect v2.0.1 — Standalone Core Node Backend Entry
  *
  * Launched either as a managed sidecar by the Tauri 2 Rust core (`apps/core-tauri`)
  * or directly as a standalone headless daemon (`node packages/core-node/bin/zxh-core-server.js`).
@@ -26,7 +26,7 @@ async function main() {
     controlBaseUrl: started.controlBaseUrl,
     ports: started.ports,
     rustVpnManaged: started.rustVpnManaged,
-    version: '2.0.0',
+    version: '2.0.1',
   };
   // Structured banner parsed by apps/core-tauri/src-tauri/src/sidecar.rs
   process.stdout.write(`ZXH_CORE_READY ${JSON.stringify(readyBanner)}\n`);

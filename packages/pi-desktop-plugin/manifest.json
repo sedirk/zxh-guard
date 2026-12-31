@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "local.zxh-nuaa-connect",
   "name": "南航智小航 · 主核桥接 (zxh-nuaa-connect)",
-  "version": "2.0.0",
-  "description": "zxh-nuaa-connect v2.0.0 轻量 PI-Desktop 薄桥接插件：与独立 Tauri 2 + Rust/Node 主核解耦通信，通过 %LOCALAPPDATA%\\zxh-nuaa-connect\\core-runtime.json 自动发现主核并保留全部 PI-Desktop 状态卡片、快捷命令、额度概览、多客户端预设（PI-Desktop/Codex/Antigravity/DSH）与统一校园 VPN 控制。",
+  "version": "2.0.1",
+  "description": "zxh-nuaa-connect v2.0.1 轻量 PI-Desktop 薄桥接插件：与独立 Tauri 2 + Rust/Node 主核解耦通信，通过 %LOCALAPPDATA%\\zxh-nuaa-connect\\core-runtime.json 自动发现主核并保留全部 PI-Desktop 状态卡片、快捷命令、额度概览、多客户端预设（PI-Desktop/Codex/Antigravity/DSH）与统一校园 VPN 控制。",
   "main": "main.js",
   "permissions": [
     "background.service",

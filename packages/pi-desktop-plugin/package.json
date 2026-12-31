@@ -1,8 +1,8 @@
 {
   "name": "@zxh-nuaa-connect/pi-desktop-plugin",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
-  "description": "Thin PI-Desktop bridge plugin for standalone zxh-nuaa-connect v2.0.0 core.",
+  "description": "Thin PI-Desktop bridge plugin for standalone zxh-nuaa-connect v2.0.1 core.",
   "main": "main.js",
   "license": "AGPL-3.0-or-later"
 }

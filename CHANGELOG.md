@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2.0.1
+
+- **修复控制面轮询阻塞事件循环、磁盘全量哈希风暴与请求日志污染（`lib/gateway.js` + `lib/net-isolate.js` + `packages/core-node/lib/core-service.js` + `apps/core-tauri/src-tauri/src/vpn.rs`）**：
+  - 网关请求统计与 `requests.jsonl` / `recentRequests` 排除 `/api/v2/*`、`/status`、`/health*`、`/quota`、`/proxy.pac`、`/vpn/*` 与 `OPTIONS` 预检，彻底消除高频控制面轮询冲没真实 AI 请求记录与同步写盘阻塞。
+  - 为 `lib/net-isolate.js` 的实时 `os.networkInterfaces()` 探测增加 10 秒 TTL 缓存（显式传入接口对象时直通不缓存，`resetAgents()` 与 `/api/v2/probe` 自动失效刷新），消除单次 6–12ms 的事件循环同步卡顿。
+  - `/api/v2/status` 默认复用 5 秒内已同步的 Rust VPN 快照（带 `?refresh=1` 时强制同步），且 Rust `vpn.rs` 的 `snapshot()` 对 `zju-connect.exe` 的 SHA-256 校验增加路径/大小/修改时间元数据缓存，避免停机直连态每轮轮询同步读盘哈希整个二进制文件。
+- **修复校外 VPN 隧道热路径、布尔返回值语义、`Degraded` 状态误判与日志监控（`lib/vpn-provider.js` + `lib/gateway.js` + `apps/core-tauri/src-tauri/src/vpn.rs` + `apps/core-tauri/src-tauri/src/control_server.rs`）**：
+  - `RustVpnTunnelProxy.ensureReady()` 返回值恢复为与 1.x `TunnelManager` 一致的严格布尔值（修复返回 `{ ok: false }` 真值对象导致 `gateway.js` 6 处 `if (ok)` 误判成功并继续打向失效端口的问题），并增加缓存窗口快路径、并发去重与 `touch()` 5 秒节流。
+  - 修复 `gateway.js` 的 `recoverTunnelRoute()` 对 Rust 托管隧道误按无主外部隧道跳过重启的问题。
+  - 优化 Rust `vpn.rs` 的 `ensure_ready()`：就绪态走无全局 `op_lock` 排队与免读盘快路径；`Degraded` 状态先复探或干净停机再重建，避免落入 `start_locked` 误报端口占用；恢复内部重启时保留 `pinned_by_user` 状态；修复 `start_locked` 未接入 `attach_log_stream` 导致日志分类与异地互踢检测失效的缺陷；支持 `skipDomainResource` 配置并提取 `build_zju_connect_args` 单测；`control_server.rs` 启用 `TCP_NODELAY`。
+
 ## 2.0.0
 
 - **品牌升级与核心解耦（`zxh-guard` → `zxh-nuaa-connect` v2.0.0 Monorepo）**：

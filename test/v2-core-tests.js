@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * zxh-nuaa-connect v2.0.0 — Decoupled Core, Multi-Client & Thin Bridge Test Suite
+ * zxh-nuaa-connect v2.0.1 — Decoupled Core, Multi-Client & Thin Bridge Test Suite
  */
 
 const assert = require('node:assert/strict');
@@ -54,7 +54,7 @@ function startMockRustControlServer(token = 'secret-v2-token') {
   let state = 'stopped';
   let proxyMode = 'direct';
   let windowShown = 0;
-
+  let failEnsure = false;
   const snap = () => ({
     state,
     running: state === 'ready',
@@ -104,6 +104,11 @@ function startMockRustControlServer(token = 'secret-v2-token') {
         return res.end(JSON.stringify({ ok: true, vpn: snap() }));
       }
       if (req.url === '/internal/vpn/ensure' || req.url === '/internal/vpn/start' || req.url === '/internal/vpn/restart') {
+        if (failEnsure) {
+          state = 'failed';
+          res.writeHead(502, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error: 'mock_vpn_failed', vpn: snap() }));
+        }
         state = 'ready';
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ ok: true, vpn: snap() }));
@@ -140,6 +145,7 @@ function startMockRustControlServer(token = 'secret-v2-token') {
         calls,
         getWindowShown: () => windowShown,
         setState: (s) => { state = s; },
+        setFailEnsure: (v) => { failEnsure = Boolean(v); },
         close: () => new Promise((r) => server.close(r)),
       });
     });
@@ -155,10 +161,28 @@ test('vpn-provider: RustVpnTunnelProxy 委托单会话控制、鉴权头、PAC �
   try {
     assert.ok(proxy instanceof RustVpnTunnelProxy);
     const ensured = await proxy.ensureReady('test', { pinned: true });
-    assert.equal(ensured.ok, true);
+    assert.strictEqual(ensured, true, 'ensureReady 必须返回严格布尔 true 兼容 1.x gateway');
     assert.equal(proxy.ready(), true);
     assert.equal(proxy.status().httpBind, '127.0.0.1:11081');
 
+    // Fast path: cached healthy tunnel should not hit /internal/vpn/ensure again within window
+    const ensureCountBefore = rust.calls.filter((c) => c.url === '/internal/vpn/ensure').length;
+    const cachedOk = await proxy.ensureReady('cached-tunnel-check');
+    assert.strictEqual(cachedOk, true);
+    const ensureCountAfter = rust.calls.filter((c) => c.url === '/internal/vpn/ensure').length;
+    assert.equal(ensureCountAfter, ensureCountBefore, '缓存命中时不应重复请求 /internal/vpn/ensure');
+
+    // syncStatusIfStale skips redundant loopback call within freshness window
+    const statusCallsBefore = rust.calls.filter((c) => c.url === '/internal/vpn/status').length;
+    await proxy.syncStatusIfStale(5_000);
+    assert.equal(rust.calls.filter((c) => c.url === '/internal/vpn/status').length, statusCallsBefore);
+
+    // Failure must return strict false (never a truthy object)
+    rust.setFailEnsure(true);
+    const failedEnsure = await proxy.ensureReady('force-fail', { forceRestart: true });
+    assert.strictEqual(failedEnsure, false, 'ensureReady 失败必须返回严格布尔 false');
+    rust.setFailEnsure(false);
+    assert.strictEqual(await proxy.ensureReady('recover', { pinned: true }), true);
     const pm = await proxy.setProxyMode('pac');
     assert.equal(pm.ok, true);
     assert.equal(proxy.status().systemProxy.mode, 'pac');
@@ -332,7 +356,7 @@ test('core-node + pi-desktop-plugin: 独立主核 /api/v2/*、多客户端预设
     fs.writeFileSync(runtimeFile, JSON.stringify({
       schemaVersion: 2,
       product: 'zxh-nuaa-connect',
-      version: '2.0.0',
+      version: '2.0.1',
       pid: process.pid,
       controlBaseUrl: started.controlBaseUrl,
       rustControlUrl: rust.url,
@@ -415,9 +439,18 @@ test('core-node + pi-desktop-plugin: 独立主核 /api/v2/*、多客户端预设
     await bridgePlugin.onUnload();
     assert.equal(registeredCommands.size, 0);
 
+    // Control plane polling (/api/v2/*) must NOT pollute counters.requests or requests.jsonl
+    const stAfterPolls = await client.getStatus();
+    assert.equal(stAfterPolls.counters.requests, 0, '/api/v2/* 控制面轮询不应计入 counters.requests');
+    const reqLogFile = path.join(dataDir, 'requests.jsonl');
+    if (fs.existsSync(reqLogFile)) {
+      const reqLogContent = fs.readFileSync(reqLogFile, 'utf8').trim();
+      assert.equal(reqLogContent, '', '/api/v2/* 控制面轮询不应写入 requests.jsonl');
+    }
+
     // Direct preset helper sanity
     const directPresets = buildClientPresets({ config: { gatewayPort: 41900 }, liveInfo: { primaryPort: 41900 } });
-    assert.equal(directPresets.version, '2.0.0');
+    assert.equal(directPresets.version, '2.0.1');
   } finally {
     delete globalThis.pi;
     await core.stop();
@@ -427,7 +460,7 @@ test('core-node + pi-desktop-plugin: 独立主核 /api/v2/*、多客户端预设
 });
 
 (async () => {
-  console.log('zxh-nuaa-connect v2.0.0 核心解耦与多客户端自测');
+  console.log('zxh-nuaa-connect v2.0.1 核心解耦与多客户端自测');
   let failed = 0;
   for (const t of tests) {
     const start = Date.now();

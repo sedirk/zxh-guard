@@ -1,4 +1,4 @@
-# zxh-nuaa-connect v2.0.0 — 南航智小航 AI 网关与校园 VPN 主核
+# zxh-nuaa-connect v2.0.1 — 南航智小航 AI 网关与校园 VPN 主核
 
 `zxh-nuaa-connect`（原 `zxh-guard`，模仿 `zju-connect` 命名以突出**智小航 AI 网关 + 校园 VPN** 双核心能力）在 **v2.0.0** 彻底完成与 PI-Desktop 的架构解耦，拆分为两部分：
 
@@ -22,8 +22,8 @@
 - **构建 Tauri 2 桌面主核**：`cargo build --manifest-path .\apps\core-tauri\src-tauri\Cargo.toml`（Release：`--release`）
 - **打包并校验 PI-Desktop 薄桥接插件（纯 ZIP STORE）**：
   ```powershell
-  node .\scripts\pack-piplug.js --source .\packages\pi-desktop-plugin --out .\dist\local.zxh-nuaa-connect-2.0.0-bridge.piplug
-  node .\scripts\pack-piplug.js --verify .\dist\local.zxh-nuaa-connect-2.0.0-bridge.piplug
+  node .\scripts\pack-piplug.js --source .\packages\pi-desktop-plugin --out .\dist\local.zxh-nuaa-connect-2.0.1-bridge.piplug
+  node .\scripts\pack-piplug.js --verify .\dist\local.zxh-nuaa-connect-2.0.1-bridge.piplug
   ```
 - **运行全量测试**：`node .\test\run-tests.js`、`node .\test\guard-cors-tests.js`、`node .\test\v2-core-tests.js` 与 `cargo test --manifest-path .\apps\core-tauri\src-tauri\Cargo.toml`
 - 环境要求：Windows 10/11 x64、WebView2 Runtime、Node.js 22+（主核开发/后端运行）、Rust 1.85+（Tauri 2 主核编译）；PI-Desktop 薄桥接插件适配 `>=0.24.0`（默认 `0.25.2`）。

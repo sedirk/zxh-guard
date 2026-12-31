@@ -1,6 +1,6 @@
 [package]
 name = "zxh-nuaa-connect"
-version = "2.0.0"
+version = "2.0.1"
 description = "NUAA Zhixiaohang AI Gateway & Campus VPN Standalone Core"
 authors = ["sedirk"]
 license = "AGPL-3.0-or-later"

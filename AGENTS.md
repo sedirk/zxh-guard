@@ -1,4 +1,4 @@
-# zxh-nuaa-connect 项目开发与打包规范（v2.0.0）
+# zxh-nuaa-connect 项目开发与打包规范（v2.0.1）
 
 ## 架构边界
 
@@ -25,15 +25,15 @@ PLUGIN_INVALID: only store-compressed piplug supported
 3. **标准打包与校验方式**：
    - 使用仓库内置的纯 Node.js ZIP STORE 打包器 `scripts/pack-piplug.js`（打包后自动执行 Local Header 顺序扫描 + Central Directory + CRC-32 断言）：
      ```powershell
-     node .\scripts\pack-piplug.js --source .\packages\pi-desktop-plugin --out .\dist\local.zxh-nuaa-connect-2.0.0-bridge.piplug
+     node .\scripts\pack-piplug.js --source .\packages\pi-desktop-plugin --out .\dist\local.zxh-nuaa-connect-2.0.1-bridge.piplug
      # 若本机无全局 node，可使用 ELECTRON_RUN_AS_NODE=1 搭配 PI-Desktop.exe
      ```
    - 无论使用 `PluginPack` 还是 `scripts/pack-piplug.js` 产出 `.piplug`，**上传 GitHub Release 前必须执行验包**：
      ```powershell
-     node .\scripts\pack-piplug.js --verify .\dist\local.zxh-nuaa-connect-2.0.0-bridge.piplug
+     node .\scripts\pack-piplug.js --verify .\dist\local.zxh-nuaa-connect-2.0.1-bridge.piplug
      ```
 
-## 发布前检查清单（zxh-nuaa-connect v2.0.0）
+## 发布前检查清单（zxh-nuaa-connect v2.0.1）
 
 - 产物同步生成 `dist/SHA256SUMS.txt`；第三方 `bin/zju-connect.exe` 保持固定 SHA-256 校验（`aee7d8dbbf4db98fbff2b36d657094d95f3f6209dc3168914c62aea01a8732be`）。
 - **严禁**将 `checkpoints/`、`config.json`、`.models-upstream.json`、`MvSDKLog/`、根 `dist/`、`.git/`、`apps/core-tauri/src-tauri/target/` 或任何个人凭证/日志打包或提交。

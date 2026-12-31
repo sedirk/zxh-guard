@@ -171,7 +171,7 @@ impl NodeSidecarManager {
             .env("ZXH_RUST_CONTROL_URL", &self.rust_control_url)
             .env("ZXH_RUST_VPN_CONTROL_URL", &self.rust_control_url)
             .env("ZXH_RUST_CONTROL_TOKEN", &self.rust_control_token)
-            .env("ZXH_CORE_VERSION", "2.0.0")
+            .env("ZXH_CORE_VERSION", "2.0.1")
             .env("ZXH_CORE_HOST_PID", std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Multi-client connection presets for zxh-nuaa-connect v2.0.0:
+ * Multi-client connection presets for zxh-nuaa-connect v2.0.1:
  * - PI-Desktop (thin bridge plugin + legacy-compatible provider config)
  * - Codex (CC Switch / ~/.codex/config.toml via OpenAI Responses API)
  * - Antigravity (CC Switch via Anthropic Messages + OpenAI compatible)
@@ -92,7 +92,7 @@ function buildClientPresets({ config = {}, liveInfo = {}, models = [] } = {}) {
   };
 
   const piDesktopText = [
-    `# zxh-nuaa-connect v2.0.0 · PI-Desktop 接入摘要`,
+    `# zxh-nuaa-connect v2.0.1 · PI-Desktop 接入摘要`,
     `# 推荐安装薄桥接插件 packages/pi-desktop-plugin，自动发现 %LOCALAPPDATA%\\zxh-nuaa-connect\\core-runtime.json`,
     ``,
     `OpenAI Responses / Chat Base URL: ${openaiBase}/v1`,
@@ -102,7 +102,7 @@ function buildClientPresets({ config = {}, liveInfo = {}, models = [] } = {}) {
   ].join('\n');
 
   return {
-    version: '2.0.0',
+    version: '2.0.1',
     primaryBaseUrl: primaryBase,
     ports,
     clients: {

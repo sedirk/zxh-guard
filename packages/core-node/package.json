@@ -1,6 +1,6 @@
 {
   "name": "@zxh-nuaa-connect/core-node",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "description": "Standalone Node.js AI gateway & control API v2 backend for zxh-nuaa-connect (zero PI-Desktop host coupling).",
   "main": "lib/core-service.js",

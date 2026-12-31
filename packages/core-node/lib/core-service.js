@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * zxh-nuaa-connect v2.0.0 — Standalone Node Core Service (Zero PI-Desktop host coupling).
+ * zxh-nuaa-connect v2.0.1 — Standalone Node Core Service (Zero PI-Desktop host coupling).
  *
  * Reuses all 1.x gateway/retry/rate-limit/sanitize/quota/responses-compat/engine modules
  * while exposing `/api/v2/*` control endpoints on the same loopback gateway listener
@@ -22,7 +22,7 @@ const {
   resolveEndpointSwitches,
   getMultiEndpointSlots,
 } = require(path.join(REPO_ROOT, 'lib', 'config'));
-const { scrubProxyEnv, detectSangforInterface, detectTunInterfaces } = require(path.join(REPO_ROOT, 'lib', 'net-isolate'));
+const { scrubProxyEnv, detectSangforInterface, detectTunInterfaces, invalidateInterfaceCache } = require(path.join(REPO_ROOT, 'lib', 'net-isolate'));
 const { createGateway, readContextWindow } = require(path.join(REPO_ROOT, 'lib', 'gateway'));
 const { createTunnelProvider, createRustVpnGatewayHooks } = require(path.join(REPO_ROOT, 'lib', 'vpn-provider'));
 const transport = require(path.join(REPO_ROOT, 'lib', 'transport'));
@@ -312,7 +312,7 @@ function createCoreService(options = {}) {
       fs.mkdirSync(dataPath, { recursive: true });
       const snap = gateway ? gateway.statusSnapshot() : null;
       const payload = {
-        version: '2.0.0',
+        version: '2.0.1',
         pid: process.pid,
         updatedAt: new Date().toISOString(),
         rustVpnManaged,
@@ -332,7 +332,7 @@ function createCoreService(options = {}) {
       const cfgSwitches = resolveEndpointSwitches(config || {});
       return {
         ok: true,
-        version: '2.0.0',
+        version: '2.0.1',
         rustVpnManaged,
         running: false,
         baseUrl: config ? config.baseUrl : '',
@@ -351,7 +351,7 @@ function createCoreService(options = {}) {
     const t = snap.tunnel || (tunnel ? tunnel.status() : {});
     return {
       ok: true,
-      version: '2.0.0',
+      version: '2.0.1',
       rustVpnManaged,
       running: true,
       baseUrl: snap.baseUrl,
@@ -442,7 +442,7 @@ function createCoreService(options = {}) {
           ok: true,
           schema: 2,
           service: 'zxh-nuaa-connect-core-node',
-          version: '2.0.0',
+          version: '2.0.1',
           pid: process.pid,
           rustVpnManaged,
           rustControlUrl: rustControlUrl || '',
@@ -478,8 +478,13 @@ function createCoreService(options = {}) {
         }
       }
       if (method === 'GET' && pathname === '/api/v2/status') {
+        const forceRefresh = parsed.searchParams.get('refresh') === '1' || parsed.searchParams.get('force') === '1';
         if (rustVpnManaged && tunnel && typeof tunnel.syncStatus === 'function') {
-          await tunnel.syncStatus().catch(() => {});
+          if (forceRefresh || typeof tunnel.syncStatusIfStale !== 'function') {
+            await tunnel.syncStatus().catch(() => {});
+          } else {
+            await tunnel.syncStatusIfStale(5_000).catch(() => {});
+          }
         }
         return sendJson(res, 200, buildGatewayStatusPayload());
       }
@@ -661,6 +666,7 @@ function createCoreService(options = {}) {
       if (method === 'POST' && pathname === '/api/v2/probe') {
         if (!config) reloadConfig();
         if (gateway) gateway.resetAgents();
+        invalidateInterfaceCache();
         const nic = detectSangforInterface(config.vpnInterface);
         const tunList = detectTunInterfaces();
         const activeKeys = getActiveApiKeys(config);
