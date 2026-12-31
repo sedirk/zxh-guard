@@ -1,0 +1,24 @@
+{
+  "name": "zxh-nuaa-connect",
+  "version": "2.0.0",
+  "private": true,
+  "description": "南航智小航 AI 网关与校园 VPN 独立主核（Tauri 2 + Rust + Node）及轻量 PI-Desktop 薄桥接插件",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sedirk/zxh-nuaa-connect.git"
+  },
+  "scripts": {
+    "core:node": "node packages/core-node/bin/zxh-core-server.js",
+    "core:tauri:build": "cargo build --manifest-path apps/core-tauri/src-tauri/Cargo.toml",
+    "core:tauri:release": "cargo build --release --manifest-path apps/core-tauri/src-tauri/Cargo.toml",
+    "test": "node test/run-tests.js && node test/guard-cors-tests.js && node test/v2-core-tests.js",
+    "test:v1": "node test/run-tests.js && node test/guard-cors-tests.js",
+    "test:v2": "node test/v2-core-tests.js",
+    "test:rust": "cargo test --manifest-path apps/core-tauri/src-tauri/Cargo.toml",
+    "plugin:pack": "node scripts/pack-piplug.js --source packages/pi-desktop-plugin --out dist/local.zxh-nuaa-connect-2.0.0-bridge.piplug",
+    "plugin:verify": "node scripts/pack-piplug.js --verify dist/local.zxh-nuaa-connect-2.0.0-bridge.piplug",
+    "check:pub": "node scripts/check-publication.js",
+    "check:pub:bridge": "node scripts/check-publication.js --directory packages/pi-desktop-plugin --bridge-plugin"
+  }
+}

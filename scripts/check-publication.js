@@ -19,11 +19,11 @@ const THIRD_PARTY = new Map([
 
 const args = process.argv.slice(2);
 const full = args.includes('--full');
+const bridgePlugin = args.includes('--bridge-plugin');
 const directoryFlag = args.indexOf('--directory');
 const directory = directoryFlag >= 0 ? args[directoryFlag + 1] : '';
 const allowedThirdParty = new Set(['third_party/zju-connect-v1.3.1-source.zip']);
 if (full) allowedThirdParty.add('bin/zju-connect.exe');
-
 const credentials = [];
 function addCredentialVariants(value) {
   if (typeof value === 'string' && value.length >= 4) {
@@ -52,7 +52,8 @@ function check(name, bytes) {
   seen.add(name);
   const base = path.posix.basename(name);
   const isThirdParty = allowedThirdParty.has(name);
-  const forbidden = /(^|\/)(?:\.git|\.ssh|\.aws|dist|node_modules|MvSDKLog|logs)(\/|$)/i.test(name)
+  const forbidden = /(?:^|\/)(?:\.git|\.ssh|\.aws|node_modules|MvSDKLog|logs|checkpoints|target)(\/|$)/i.test(name)
+    || /^dist(\/|$)/i.test(name)
     || (/^config(?:\..*)?\.json(?:\..*)?$/i.test(base) && base !== 'config.example.json')
     || (/^\.env(?:\.|$)/i.test(base) && base !== '.env.example')
     || /^(?:credentials|secrets)/i.test(base)
@@ -122,11 +123,16 @@ if (directory) {
   ).toString('utf8').trim();
   if (ignoredSource) failures.push('third_party/zju-connect-v1.3.1-source.zip: source archive must be tracked, not ignored');
 } else {
-  throw new Error('Usage: node scripts/check-publication.js [--directory DIRECTORY] [--full]');
+  throw new Error('Usage: node scripts/check-publication.js [--directory DIRECTORY] [--full] [--bridge-plugin]');
 }
-if (!seen.has('third_party/zju-connect-v1.3.1-source.zip')) failures.push('missing pinned zju-connect source archive');
+if (!bridgePlugin) {
+  if (!seen.has('third_party/zju-connect-v1.3.1-source.zip')) failures.push('missing pinned zju-connect source archive');
+  if (!seen.has('THIRD_PARTY_NOTICES.md')) failures.push('missing THIRD_PARTY_NOTICES.md');
+} else {
+  if (!seen.has('manifest.json')) failures.push('bridge plugin missing manifest.json');
+  if (!seen.has('main.js')) failures.push('bridge plugin missing main.js');
+}
 if (!seen.has('LICENSE')) failures.push('missing AGPL-3.0 LICENSE');
-if (!seen.has('THIRD_PARTY_NOTICES.md')) failures.push('missing THIRD_PARTY_NOTICES.md');
 if (full) {
   for (const name of ['bin/zju-connect.exe', 'third_party/README.md']) {
     if (!seen.has(name)) failures.push(`full package missing ${name}`);
@@ -137,6 +143,6 @@ if (failures.length) {
   console.error(failures.join('\n'));
   process.exitCode = 1;
 } else {
-  console.log(`Publication scan passed: ${count} files; full=${full}; local credential comparison ${credentials.length ? 'enabled' : 'unavailable (no populated local config)'}.`);
+  console.log(`Publication scan passed: ${count} files; full=${full}; bridgePlugin=${bridgePlugin}; local credential comparison ${credentials.length ? 'enabled' : 'unavailable (no populated local config)'}.`);
   console.log('Heuristic checks do not replace a manual security review.');
 }

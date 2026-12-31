@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>zxh-nuaa-connect · 南航智小航与校园 VPN 主核</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge">ZXH</div>
+        <div>
+          <div class="brand-title">zxh-nuaa-connect</div>
+          <div class="brand-sub">v2.0.0 · 独立主核</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="overview">概览与 VPN 守护</button>
+        <button class="nav-btn" data-tab="clients">多客户端接入</button>
+        <button class="nav-btn" data-tab="config">账号与网关配置</button>
+        <button class="nav-btn" data-tab="logs">诊断与实时日志</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="mini-status">
+          <span class="dot" id="sidebar-vpn-dot"></span>
+          <span id="sidebar-vpn-text">VPN 检查中...</span>
+        </div>
+        <div class="mini-status">
+          <span class="dot" id="sidebar-gw-dot"></span>
+          <span id="sidebar-gw-text">AI 网关检查中...</span>
+        </div>
+        <button class="btn btn-danger-outline btn-sm" id="btn-quit-app">彻底退出主核</button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">概览与校园 VPN 守护</h1>
+          <p class="subtitle" id="page-subtitle">统一单会话 Rust VPN 守护 · 抗假在线探活 · 本地 AI 网关</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="pill" id="pill-port">网关端口 --</span>
+          <button class="btn btn-ghost btn-sm" id="btn-refresh-all">刷新状态</button>
+        </div>
+      </header>
+
+      <div id="toast-bar" class="toast hidden"></div>
+
+      <!-- Tab 1: Overview & VPN -->
+      <section class="tab-panel active" id="tab-overview">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h2>校园 VPN 统一守护（Rust 单实例）</h2>
+              <span class="badge" id="vpn-state-badge">stopped</span>
+            </div>
+            <div class="kv-grid">
+              <div><span class="k">代理入口</span><span class="v mono" id="vpn-binds">--</span></div>
+              <div><span class="k">进程 PID</span><span class="v mono" id="vpn-pid">--</span></div>
+              <div><span class="k">最近实通探活</span><span class="v" id="vpn-probe-info">--</span></div>
+              <div><span class="k">自动重连 / 异地踢线</span><span class="v" id="vpn-counters">0 / 0</span></div>
+            </div>
+            <div class="alert-box hidden" id="vpn-alert-box"></div>
+            <div class="btn-row">
+              <button class="btn btn-primary" id="btn-vpn-start">启动校园 VPN</button>
+              <button class="btn btn-secondary" id="btn-vpn-restart">重启修复</button>
+              <button class="btn btn-ghost" id="btn-vpn-stop">停止</button>
+              <button class="btn btn-ghost" id="btn-vpn-probe">实通探活</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>系统代理与独立 PAC 托管</h2>
+              <span class="badge badge-info" id="proxy-mode-badge">direct</span>
+            </div>
+            <p class="desc">PAC 脚本由 Rust 主核独立托管，AI 网关重启时浏览器访问校内站点不会中断；退出主核自动恢复原代理。</p>
+            <div class="segmented" id="proxy-mode-group">
+              <button class="seg-btn active" data-mode="direct">直连 (Direct)</button>
+              <button class="seg-btn" data-mode="pac">校园分流 (PAC)</button>
+              <button class="seg-btn" data-mode="global">全局校园网</button>
+            </div>
+            <div class="copy-line">
+              <span class="k">PAC 地址</span>
+              <code id="pac-url-text">--</code>
+              <button class="btn btn-ghost btn-xs" id="btn-copy-pac">复制</button>
+            </div>
+            <div class="kv-grid compact">
+              <div><span class="k">系统代理接管</span><span class="v" id="proxy-owned-text">否</span></div>
+              <div><span class="k">历史配置迁移</span><span class="v" id="migration-text">--</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h2>智小航 AI 网关（Node 1.x 核心托管）</h2>
+              <span class="badge" id="gw-state-badge">starting</span>
+            </div>
+            <div class="kv-grid">
+              <div><span class="k">控制与网关地址</span><span class="v mono" id="gw-url">--</span></div>
+              <div><span class="k">当前出站路由</span><span class="v" id="gw-route">--</span></div>
+              <div><span class="k">号池健康 / 总数</span><span class="v" id="gw-pool">--</span></div>
+              <div><span class="k">总请求 / 冷却转 429</span><span class="v" id="gw-stats">--</span></div>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-secondary" id="btn-sidecar-restart">重启 AI 网关后端</button>
+              <button class="btn btn-ghost" id="btn-gw-probe">全链路探测</button>
+              <button class="btn btn-ghost" id="btn-waf-clear">清空 WAF 学习规则</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>账户额度与模型概览</h2>
+              <button class="btn btn-ghost btn-xs" id="btn-quota-refresh">刷新额度</button>
+            </div>
+            <div id="quota-summary" class="quota-box">等待 AI 网关就绪...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: Multi-Client Presets -->
+      <section class="tab-panel" id="tab-clients">
+        <div class="card">
+          <div class="card-header">
+            <h2>多客户端一键接入配置</h2>
+            <span class="pill" id="clients-base-url">http://127.0.0.1:41900</span>
+          </div>
+          <p class="desc">同一主核同时兼容 OpenAI Responses、OpenAI Chat Completions 与 Anthropic Messages 协议，自动注入号池凭证并处理校园网隧道、冷却期 429 重试与流式适配。</p>
+          <div class="client-tabs" id="client-selector">
+            <button class="client-pill active" data-client="pi-desktop">PI-Desktop（薄桥接插件）</button>
+            <button class="client-pill" data-client="codex">Codex（CC Switch 接入）</button>
+            <button class="client-pill" data-client="antigravity">Antigravity（CC Switch 接入）</button>
+            <button class="client-pill" data-client="dsh">DSH（原版 zxh-guard 兼容）</button>
+          </div>
+          <div id="client-preset-view" class="preset-container"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>可用模型与定价列表</h2>
+            <button class="btn btn-ghost btn-xs" id="btn-load-models">拉取 /v1/models</button>
+          </div>
+          <div id="models-list" class="models-grid">点击「拉取 /v1/models」查看实时模型目录与上下文窗口。</div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Config -->
+      <section class="tab-panel" id="tab-config">
+        <form id="config-form" class="config-form">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header"><h2>智小航上游与 API Key 号池</h2></div>
+              <label class="field">
+                <span>上游 Base URL</span>
+                <input type="text" id="cfg-base-url" placeholder="https://token.nuaa.edu.cn/v1" />
+              </label>
+              <label class="field">
+                <span>API Keys（每行一个，支持号池轮询；留空表示保持已存密钥不变）</span>
+                <textarea id="cfg-api-keys" rows="4" placeholder="sk-..."></textarea>
+              </label>
+              <div class="field-hint" id="cfg-keys-hint"></div>
+              <div class="grid-2 compact">
+                <label class="field">
+                  <span>主网关端口</span>
+                  <input type="number" id="cfg-gateway-port" min="1024" max="65535" value="41900" />
+                </label>
+                <label class="field">
+                  <span>监听模式</span>
+                  <select id="cfg-listen-mode">
+                    <option value="single">单端口（统一入口）</option>
+                    <option value="multi">多端口分槽（OpenAI / Claude / DSH）</option>
+                  </select>
+                </label>
+              </div>
+              <label class="check-row">
+                <input type="checkbox" id="cfg-direct-first" checked />
+                <span>优先直连（校内环境直连，校外或直连失败自动走统一 Rust VPN 隧道）</span>
+              </label>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><h2>南航校园 VPN 凭据与分流</h2></div>
+              <div class="grid-2 compact">
+                <label class="field">
+                  <span>VPN 服务器</span>
+                  <input type="text" id="cfg-vpn-server" placeholder="v.nuaa.edu.cn" />
+                </label>
+                <label class="field">
+                  <span>端口</span>
+                  <input type="number" id="cfg-vpn-port" value="443" />
+                </label>
+              </div>
+              <div class="grid-2 compact">
+                <label class="field">
+                  <span>学号 / 工号</span>
+                  <input type="text" id="cfg-vpn-username" placeholder="校园统一身份认证账号" />
+                </label>
+                <label class="field">
+                  <span>密码（留空保持不变）</span>
+                  <input type="password" id="cfg-vpn-password" placeholder="••••••••" />
+                </label>
+              </div>
+              <div class="grid-2 compact">
+                <label class="field">
+                  <span>本地 HTTP 代理</span>
+                  <input type="text" id="cfg-vpn-http" placeholder="127.0.0.1:11081" />
+                </label>
+                <label class="field">
+                  <span>本地 SOCKS5 代理</span>
+                  <input type="text" id="cfg-vpn-socks" placeholder="127.0.0.1:11080" />
+                </label>
+              </div>
+              <label class="field">
+                <span>额外 PAC 校园域名（每行或逗号分隔）</span>
+                <textarea id="cfg-extra-domains" rows="2" placeholder="example.nuaa.edu.cn"></textarea>
+              </label>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">保存配置并同步到 Rust VPN 与 AI 网关</button>
+            <button type="button" class="btn btn-ghost" id="btn-reload-config">重新加载</button>
+            <span class="field-hint" id="cfg-file-path"></span>
+          </div>
+        </form>
+      </section>
+
+      <!-- Tab 4: Logs & Diagnostics -->
+      <section class="tab-panel" id="tab-logs">
+        <div class="card">
+          <div class="card-header">
+            <h2>运行态发现与引擎校验</h2>
+            <button class="btn btn-ghost btn-xs" id="btn-refresh-engine">检查 zju-connect 引擎</button>
+          </div>
+          <div class="kv-grid">
+            <div><span class="k">数据目录</span><span class="v mono" id="diag-data-dir">--</span></div>
+            <div><span class="k">发现文件 (Discovery)</span><span class="v mono" id="diag-discovery">--</span></div>
+            <div><span class="k">Rust 控制端口</span><span class="v mono" id="diag-rust-url">--</span></div>
+            <div><span class="k">zju-connect SHA-256 校验</span><span class="v" id="diag-engine">--</span></div>
+          </div>
+          <pre class="code-box hidden" id="probe-output"></pre>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header"><h2>Rust 统一 VPN 守护日志</h2></div>
+            <pre class="log-box" id="rust-vpn-logs">暂无日志</pre>
+          </div>
+          <div class="card">
+            <div class="card-header"><h2>Node AI 网关后端日志</h2></div>
+            <pre class="log-box" id="sidecar-logs">暂无日志</pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

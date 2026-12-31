@@ -1,19 +1,32 @@
-# 南航智小航守护网关 / 校内 VPN 托盘
+# zxh-nuaa-connect v2.0.0 — 南航智小航 AI 网关与校园 VPN 主核
 
-面向 Windows 的 PI-Desktop（默认适配 `0.25.2`，向下兼容 `>=0.24.0`）插件与独立 VPN 托盘。将南航智小航 API 转为本机守护网关，支持独立**「顺序端点」**（默认开启，`http://127.0.0.1:41900/v1`，多号池自动轮询与额度切号）与**「并发端点」**（默认关闭，按账号列表顺序固定映射到 `:41901`、`:41902`、`:41903`…，每端口严格锁定对应账号且独立限流，便于并发向不同子 Agent 分配独立端口）双开关热切换（支持单开或同时开启）；内置 `/v1/me` 实时算力额度查询、多后端 API Key 主动智能调度、直连优先/不可用自动切专属 VPN、429 重试、出站脱敏、上游熔断共享冷却、HTML 拦截、`/v1/models` 顶层元数据（含 `0.25.2` 动态窗口探测 `max_model_len` / `meta.n_ctx`）与峰谷/高倍率实时解析提示、零硬编码 OpenAI Responses ↔ Chat 透明协议兼容桥接，以及 `0.24.0+` 原生会话上下文浮卡。
+`zxh-nuaa-connect`（原 `zxh-guard`，模仿 `zju-connect` 命名以突出**智小航 AI 网关 + 校园 VPN** 双核心能力）在 **v2.0.0** 彻底完成与 PI-Desktop 的架构解耦，拆分为两部分：
 
-> **实验版本**：托盘/PAC、短时断线重连及插件与托盘的单会话协调仍有已知问题，尚未完成 Chrome 和持续流量稳定性验证。请勿用于无人值守的关键任务。本项目非学校官方客户端；仅供拥有合法校园账号和访问权限的用户使用。
+1. **独立主核（`apps/core-tauri` + `packages/core-node`）**：基于 **Tauri 2 + Rust** 桌面壳与托管的 1.x Node 网关核心。校园 VPN 守护、真实校内业务探活、异地踢下线识别、Windows Job Object 子进程隔离、原生 WinINet 系统代理与独立 PAC 服务已迁至 Rust，彻底解决原多进程互踢与假在线断联问题；后端完整继承 1.x 顺序/并发双开关端点、多号实时额度调度、429 冷却同层分流、WAF 自愈、Responses ↔ Chat 零硬编码桥接，并新增 **PI-Desktop / Codex（CC Switch）/ Antigravity（CC Switch）/ DSH** 多客户端一键接入预设与冷却期空流转 429 保护。
+2. **轻量 PI-Desktop 薄桥接插件（`packages/pi-desktop-plugin`，`local.zxh-nuaa-connect`）**：仅保留与 PI-Desktop 耦合的宿主能力（状态浮卡、8 项快捷命令、桥接面板、唤起主核窗口），通过 `%LOCALAPPDATA%\zxh-nuaa-connect\core-runtime.json` 自动发现并经由 `/api/v2/*` 与 `/internal/window/show` 连接独立主核。
 
-## 下载与准备
+> 本项目非学校官方客户端；仅供拥有合法校园账号和访问权限的用户使用。
 
-- [下载源码 ZIP](https://github.com/sedirk/zxh-guard/archive/refs/heads/main.zip)，解压到固定目录；或 `git clone https://github.com/sedirk/zxh-guard.git`。
-- [插件安装包 / Releases](https://github.com/sedirk/zxh-guard/releases)。发布资产分两种：
-  - `*-slim.piplug`：不含第三方 VPN EXE，按下面的步骤下载安装引擎；公开包不包含账号、密码或 API Key。
-  - `*-full.piplug`：内置未修改的 zju-connect v1.3.1、完整 AGPL-3.0 文本和 v1.3.1 对应源码包；约 15.7 MB。
+## 目录结构（Monorepo）
 
-PI-Desktop 更新会按包内容替换插件目录：slim 包会把旧 EXE 清掉，full 包会保留内置引擎。两种包都不包含真实 `config.json`。
-- Windows 10/11 x64、Windows PowerShell 5.1。插件模式默认适配 **PI-Desktop `0.25.2`**（向下兼容 `>=0.24.0`）；独立托盘不需要 PI-Desktop 或 Node.js。开发测试需要 Node.js 22+。
+- `apps/core-tauri/`：Tauri 2 主核前端（`dist/`）与 Rust 核心（`src-tauri/src/{vpn,pac,sysproxy,job_guard,runtime_state,sidecar,control_server,lib}.rs`）
+- `packages/core-node/`：独立可运行的 Node 网关后端服务（`bin/zxh-core-server.js`、`/api/v2/*` 控制面、多客户端预设 `lib/client-presets.js`）
+- `packages/pi-desktop-plugin/`：PI-Desktop 薄桥接插件（纯 ZIP STORE `.piplug` 打包源）
+- `lib/`：共享 1.x/2.x 核心网关、配额、脱敏、WAF、Responses 兼容与 `vpn-provider.js`（Rust 单会话委托代理）
+- `test/`：全量自动化测试（`run-tests.js` 57 套件 + `guard-cors-tests.js` + `v2-core-tests.js` + Rust `cargo test` 8 项单测）
 
+## 快速开始与构建
+
+- [源码仓库](https://github.com/sedirk/zxh-nuaa-connect) / [Releases](https://github.com/sedirk/zxh-nuaa-connect/releases)
+- **独立运行 Node 主核**：`node .\packages\core-node\bin\zxh-core-server.js`（数据目录默认 `%APPDATA%\zxh-nuaa-connect`，首次自动无损迁移旧插件 `config.json`）
+- **构建 Tauri 2 桌面主核**：`cargo build --manifest-path .\apps\core-tauri\src-tauri\Cargo.toml`（Release：`--release`）
+- **打包并校验 PI-Desktop 薄桥接插件（纯 ZIP STORE）**：
+  ```powershell
+  node .\scripts\pack-piplug.js --source .\packages\pi-desktop-plugin --out .\dist\local.zxh-nuaa-connect-2.0.0-bridge.piplug
+  node .\scripts\pack-piplug.js --verify .\dist\local.zxh-nuaa-connect-2.0.0-bridge.piplug
+  ```
+- **运行全量测试**：`node .\test\run-tests.js`、`node .\test\guard-cors-tests.js`、`node .\test\v2-core-tests.js` 与 `cargo test --manifest-path .\apps\core-tauri\src-tauri\Cargo.toml`
+- 环境要求：Windows 10/11 x64、WebView2 Runtime、Node.js 22+（主核开发/后端运行）、Rust 1.85+（Tauri 2 主核编译）；PI-Desktop 薄桥接插件适配 `>=0.24.0`（默认 `0.25.2`）。
 ### 1. 下载 VPN 引擎
 
 在解压后的项目根目录打开 PowerShell：

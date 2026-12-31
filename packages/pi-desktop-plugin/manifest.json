@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "id": "local.zxh-nuaa-connect",
+  "name": "南航智小航 · 主核桥接 (zxh-nuaa-connect)",
+  "version": "2.0.0",
+  "description": "zxh-nuaa-connect v2.0.0 轻量 PI-Desktop 薄桥接插件：与独立 Tauri 2 + Rust/Node 主核解耦通信，通过 %LOCALAPPDATA%\\zxh-nuaa-connect\\core-runtime.json 自动发现主核并保留全部 PI-Desktop 状态卡片、快捷命令、额度概览、多客户端预设（PI-Desktop/Codex/Antigravity/DSH）与统一校园 VPN 控制。",
+  "main": "main.js",
+  "permissions": [
+    "background.service",
+    "ui.panel",
+    "ui.view",
+    "ui.contextCards"
+  ],
+  "ui": {
+    "panel": "renderer/bridge.html",
+    "title": "zxh-nuaa-connect · 主核桥接"
+  },
+  "net": {
+    "domains": [
+      "token.nuaa.edu.cn",
+      "v.nuaa.edu.cn"
+    ]
+  },
+  "engines": {
+    "piDesktop": ">=0.24.0"
+  },
+  "activationEvents": [
+    "onStartup"
+  ],
+  "contributes": {
+    "services": [
+      {
+        "id": "zxh-nuaa-connect-bridge",
+        "label": "zxh-nuaa-connect 主核桥接服务"
+      }
+    ],
+    "views": [
+      {
+        "id": "zxh-nuaa-connect-panel",
+        "title": "智小航 · 主核桥接",
+        "entry": "renderer/bridge.html",
+        "icon": "sparkles",
+        "scope": "global"
+      }
+    ],
+    "contextCards": [
+      {
+        "id": "zxh-nuaa-connect-status",
+        "title": {
+          "en": "ZXH NUAA Connect",
+          "zh-CN": "智小航 · 主核连接"
+        },
+        "previewCount": 5,
+        "order": 41,
+        "onAction": "open_config"
+      }
+    ],
+    "settings": [
+      {
+        "key": "coreBaseUrl",
+        "title": "主核控制面地址覆盖（留空则自动读取 core-runtime.json）",
+        "type": "string",
+        "default": ""
+      }
+    ],
+    "commands": [
+      {
+        "id": "zxh-nuaa-connect.status",
+        "title": "智小航: 显示主核与网关状态",
+        "category": "AI",
+        "keywords": ["zxh-nuaa-connect", "zhixiaohang", "智小航", "状态", "status", "vpn"]
+      },
+      {
+        "id": "zxh-nuaa-connect.probe",
+        "title": "智小航: 网络探测诊断",
+        "category": "AI",
+        "keywords": ["zxh-nuaa-connect", "zhixiaohang", "智小航", "探测", "probe", "诊断"]
+      },
+      {
+        "id": "zxh-nuaa-connect.provider-config",
+        "title": "智小航: 复制兼容服务配置",
+        "category": "AI",
+        "keywords": ["zxh-nuaa-connect", "zhixiaohang", "智小航", "provider", "codex", "antigravity", "dsh"]
+      },
+      {
+        "id": "zxh-nuaa-connect.open-core",
+        "title": "智小航: 唤起独立主核窗口 (Tauri 2)",
+        "category": "AI",
+        "keywords": ["zxh-nuaa-connect", "zhixiaohang", "智小航", "主核", "core", "window", "tauri"]
+      },
+      {
+        "id": "zxh-nuaa-connect.config",
+        "title": "智小航: 打开主核桥接面板",
+        "category": "AI",
+        "keywords": ["zxh-nuaa-connect", "zhixiaohang", "智小航", "配置", "config", "bridge"]
+      },
+      {
+        "id": "zxh-nuaa-connect.vpn-start",
+        "title": "智小航: 启动统一校园 VPN",
+        "category": "AI",
+        "keywords": ["zxh-nuaa-connect", "zhixiaohang", "智小航", "vpn", "启动", "校园网"]
+      },
+      {
+        "id": "zxh-nuaa-connect.vpn-restart",
+        "title": "智小航: 重启校园 VPN（修复断联）",
+        "category": "AI",
+        "keywords": ["zxh-nuaa-connect", "zhixiaohang", "智小航", "vpn", "重启", "断联"]
+      },
+      {
+        "id": "zxh-nuaa-connect.vpn-stop",
+        "title": "智小航: 停止统一校园 VPN",
+        "category": "AI",
+        "keywords": ["zxh-nuaa-connect", "zhixiaohang", "智小航", "vpn", "停止", "关闭"]
+      }
+    ]
+  }
+}

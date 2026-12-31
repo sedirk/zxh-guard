@@ -22,18 +22,24 @@ secrets*
 *.bak
 *.old
 *.swp
-*~
+
 .models-upstream.json
 status.json
 waf-learned.json
 MvSDKLog/
 logs/
+checkpoints/
 *.local.*
 
-# Generated distributions and third-party binaries (pinned source archive excepted)
-dist/
+# Generated distributions, Rust/Tauri build outputs and third-party binaries (pinned source archive excepted)
+/dist/
 node_modules/
 coverage/
+apps/core-tauri/src-tauri/target/
+apps/core-tauri/src-tauri/gen/
+target/
+.agents/
+.gemini/
 *.piplug
 *.zip
 !third_party/zju-connect-v1.3.1-source.zip
@@ -41,8 +47,6 @@ coverage/
 *.tar.gz
 *.exe
 *.dll
-
-# Editor / OS state
 .vscode/
 .idea/
 .DS_Store

@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="pi-plugin-chrome" content="v2">
+<title>zxh-nuaa-connect · 主核桥接</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #16181d;
+    --card: #1e2128;
+    --border: #2c313c;
+    --text: #e6e8ee;
+    --muted: #939bb0;
+    --accent: #4c8dff;
+    --ok: #2ecc71;
+    --warn: #f1c40f;
+    --err: #e74c3c;
+  }
+  * { box-sizing: border-box; min-width: 0; }
+  body {
+    margin: 0;
+    padding: calc(var(--pi-plugin-titlebar-height, 0px) + 14px) 18px 24px;
+    font: 13px/1.55 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  .card.full { grid-column: 1 / -1; }
+  .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; }
+  .card-head h2 { font-size: 14px; margin: 0; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: #2c313c; color: var(--text); }
+  .badge.ok { background: rgba(46,204,113,.18); color: #6be59d; }
+  .badge.warn { background: rgba(241,196,15,.18); color: #f6d55c; }
+  .badge.err { background: rgba(231,76,60,.18); color: #f28b82; }
+  .kv { display: grid; grid-template-columns: 110px 1fr; gap: 4px 10px; font-size: 12px; margin-bottom: 10px; }
+  .kv .k { color: var(--muted); }
+  .btn {
+    border: 1px solid var(--border); background: #262b35; color: var(--text);
+    border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer;
+  }
+  .btn:hover { background: #303744; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.danger { border-color: rgba(231,76,60,.5); color: #f28b82; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+  .tab { padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; }
+  .tab.active { background: rgba(76,141,255,.18); border-color: var(--accent); color: #fff; }
+  pre {
+    margin: 6px 0 0; padding: 10px; border-radius: 8px; background: #121419; border: 1px solid var(--border);
+    font: 12px/1.45 Consolas, monospace; overflow-x: auto; white-space: pre-wrap; word-break: break-all;
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+  .field label { font-size: 12px; color: var(--muted); }
+  .field input, .field select, .field textarea {
+    background: #121419; border: 1px solid var(--border); border-radius: 6px;
+    color: var(--text); padding: 6px 8px; font: 12px/1.4 inherit;
+  }
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+  .toast {
+    position: fixed; right: 16px; bottom: 16px; background: #262b35; border: 1px solid var(--accent);
+    padding: 8px 12px; border-radius: 8px; font-size: 12px; max-width: 420px; display: none;
+  }
+  .toast.show { display: block; }
+  .toast.err { border-color: var(--err); }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div>
+      <h1>zxh-nuaa-connect v2.0.0 · PI-Desktop 主核桥接</h1>
+      <div class="sub" id="core-endpoint-sub">正在通过 core-runtime.json 自动发现独立主核...</div>
+    </div>
+    <div class="row">
+      <span class="badge" id="core-badge">探测中</span>
+      <button class="btn primary" id="btn-open-core">唤起独立主核窗口 (Tauri 2)</button>
+      <button class="btn" id="btn-refresh">刷新</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <section class="card">
+      <div class="card-head">
+        <h2>统一校园 VPN（Rust 单会话守护）</h2>
+        <span class="badge" id="vpn-badge">--</span>
+      </div>
+      <div class="kv">
+        <div class="k">代理端点</div><div id="vpn-binds">--</div>
+        <div class="k">进程 / 重连</div><div id="vpn-meta">--</div>
+        <div class="k">系统代理</div><div id="vpn-proxy">--</div>
+        <div class="k">提示 / 探活</div><div id="vpn-hint">--</div>
+      </div>
+      <div class="row" style="margin-bottom:8px">
+        <button class="btn primary" id="btn-vpn-start">启动 VPN</button>
+        <button class="btn" id="btn-vpn-restart">重启恢复</button>
+        <button class="btn danger" id="btn-vpn-stop">停止</button>
+        <button class="btn" id="btn-vpn-probe">实通探活</button>
+      </div>
+      <div class="row">
+        <span style="font-size:12px;color:var(--muted)">系统代理:</span>
+        <button class="btn" data-proxy="direct">直连</button>
+        <button class="btn" data-proxy="pac">校内分流 PAC</button>
+        <button class="btn" data-proxy="global">全局校园网</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>智小航 AI 网关与算力额度</h2>
+        <span class="badge" id="gw-badge">--</span>
+      </div>
+      <div class="kv">
+        <div class="k">监听端口</div><div id="gw-ports">--</div>
+        <div class="k">选路 / 号池</div><div id="gw-route">--</div>
+        <div class="k">守护统计</div><div id="gw-counters">--</div>
+        <div class="k">算力余额</div><div id="gw-quota">--</div>
+      </div>
+      <div class="row">
+        <button class="btn primary" id="btn-probe">网络诊断</button>
+        <button class="btn" id="btn-quota">刷新额度</button>
+        <button class="btn" id="btn-waf-clear">清空 WAF 学习</button>
+        <button class="btn" id="btn-copy-provider">复制兼容配置</button>
+      </div>
+    </section>
+
+    <section class="card full">
+      <div class="card-head">
+        <h2>多客户端接入预设（零退化兼容 + CC Switch / DSH）</h2>
+        <button class="btn" id="btn-copy-preset">复制当前配置块</button>
+      </div>
+      <div class="tabs" id="client-tabs">
+        <button class="tab active" data-client="pi-desktop">PI-Desktop</button>
+        <button class="tab" data-client="codex">Codex (CC Switch)</button>
+        <button class="tab" data-client="antigravity">Antigravity (CC Switch)</button>
+        <button class="tab" data-client="dsh">DSH (zxh-guard 兼容)</button>
+      </div>
+      <div class="sub" id="preset-summary"></div>
+      <pre id="preset-code">等待连接主核...</pre>
+    </section>
+
+    <section class="card full">
+      <div class="card-head">
+        <h2>主核快捷配置同步（直接写入主核 config.json 并热生效）</h2>
+        <span class="sub" id="cfg-file"></span>
+      </div>
+      <form id="cfg-form">
+        <div class="form-grid">
+          <div class="field"><label>上游 Base URL</label><input id="f-base-url" placeholder="https://token.nuaa.edu.cn/v1"></div>
+          <div class="field"><label>网关基准端口</label><input id="f-port" type="number" min="1024" max="65535"></div>
+          <div class="field"><label>端点模式</label>
+            <select id="f-mode"><option value="single">仅顺序端点</option><option value="multi">仅并发端点</option><option value="both">顺序 + 并发双开</option></select>
+          </div>
+          <div class="field"><label>校园网学号 (studentId)</label><input id="f-student" placeholder="学号/工号"></div>
+          <div class="field"><label>统一身份认证密码（留空不改）</label><input id="f-password" type="password" placeholder="留空保留原密码"></div>
+          <div class="field"><label>路由策略</label>
+            <select id="f-direct"><option value="true">直连优先（不可用切 VPN）</option><option value="false">强制走统一校园 VPN</option></select>
+          </div>
+        </div>
+        <div class="field">
+          <label>智小航 API Keys（每行一个；留空不覆盖现有号池）</label>
+          <textarea id="f-keys" rows="2" placeholder="sk-..."></textarea>
+        </div>
+        <div class="row">
+          <button class="btn primary" type="submit">保存并热同步到主核</button>
+          <button class="btn" type="button" id="btn-cfg-reload">重新读取</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let activeClient = 'pi-desktop';
+  let presetsMap = null;
+  let currentPresetText = '';
+
+  function showToast(msg, isErr = false) {
+    const el = $('toast');
+    el.textContent = String(msg);
+    el.className = 'toast show' + (isErr ? ' err' : '');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.className = 'toast'; }, 3600);
+  }
+
+  async function bridge(channel, payload) {
+    const b = window.pluginBridge;
+    if (!b || typeof b.invoke !== 'function') {
+      throw new Error('未检测到 PI-Desktop pluginBridge');
+    }
+    return payload === undefined ? b.invoke(channel) : b.invoke(channel, payload);
+  }
+
+  function setBadge(el, text, cls) {
+    el.textContent = text;
+    el.className = 'badge' + (cls ? ' ' + cls : '');
+  }
+
+  function renderPreset() {
+    const item = presetsMap && presetsMap[activeClient];
+    if (!item) {
+      $('preset-summary').textContent = '独立主核离线或尚未返回预设。';
+      $('preset-code').textContent = '请先启动 zxh-nuaa-connect 独立主核。';
+      currentPresetText = '';
+      return;
+    }
+    $('preset-summary').textContent = item.summary || '';
+    const blocks = Array.isArray(item.blocks) ? item.blocks : [];
+    currentPresetText = blocks.map((b) => `# ${b.label}\n${b.code}`).join('\n\n');
+    $('preset-code').textContent = currentPresetText || JSON.stringify(item, null, 2);
+  }
+
+  async function loadConfig() {
+    try {
+      const cfg = await bridge('config:read');
+      if (!cfg || cfg.ok === false) return;
+      $('f-base-url').value = cfg.baseUrl || 'https://token.nuaa.edu.cn/v1';
+      $('f-port').value = cfg.gatewayPort || 41900;
+      $('f-mode').value = cfg.endpointMode || 'single';
+      $('f-student').value = cfg.studentId || '';
+      $('f-password').value = '';
+      $('f-direct').value = String(cfg.directFirst !== false);
+      $('cfg-file').textContent = cfg.file ? ('主核配置: ' + cfg.file) : '';
+    } catch { /* ignore */ }
+  }
+
+  async function refreshAll() {
+    try {
+      const disc = await bridge('core:discover');
+      $('core-endpoint-sub').textContent = `控制面: ${disc.controlBaseUrl} · 来源: ${disc.source}${disc.pid ? ' · PID ' + disc.pid : ''}`;
+      if (!disc.online) {
+        setBadge($('core-badge'), '主核离线', 'err');
+        setBadge($('gw-badge'), '未连接', 'err');
+        setBadge($('vpn-badge'), '离线', 'err');
+        return;
+      }
+      setBadge($('core-badge'), disc.rustOnline ? '主核在线 (Rust+Node)' : '主核在线 (Node)', 'ok');
+
+      const [st, vpn, quota, presets] = await Promise.all([
+        bridge('gateway:status').catch(() => null),
+        bridge('vpn:status').catch(() => null),
+        bridge('quota:status', { force: false }).catch(() => null),
+        bridge('clients:presets').catch(() => null),
+      ]);
+
+      if (st) {
+        setBadge($('gw-badge'), st.running ? '运行中' : '已停止', st.running ? 'ok' : 'warn');
+        const ports = Array.isArray(st.ports) && st.ports.length ? st.ports.map((p) => ':' + p).join(', ') : (':' + (st.primaryPort || 41900));
+        $('gw-ports').textContent = `${ports} (${st.endpointMode || 'single'})`;
+        $('gw-route').textContent = `${st.lastRoute || 'auto'} · 可用 Key ${st.apiPool ? st.apiPool.active : 0}/${st.apiPool ? st.apiPool.total : 0}`;
+        const c = st.counters || {};
+        $('gw-counters').textContent = `请求 ${c.requests || 0} · 桥接 ${c.responsesBridged || 0} · 冷却429 ${c.emptyStream429 || 0} · WAF ${c.wafAutoRecovered || 0}`;
+      }
+
+      if (vpn) {
+        const vs = vpn.state || 'stopped';
+        setBadge($('vpn-badge'), vs, vs === 'ready' ? 'ok' : (vs === 'kicked' || vs === 'failed' ? 'err' : 'warn'));
+        $('vpn-binds').textContent = `HTTP ${vpn.httpBind || '--'} · SOCKS ${vpn.socksBind || '--'}`;
+        $('vpn-meta').textContent = `PID ${vpn.pid || '未运行'} · 重连 ${vpn.reconnectCount || 0} · 互踢 ${vpn.kickCount || 0}`;
+        $('vpn-proxy').textContent = vpn.systemProxy ? `${vpn.systemProxy.mode} (${vpn.systemProxy.ownedByCore ? '主核托管' : '未接管'})` : 'direct';
+        $('vpn-hint').textContent = vpn.hint || vpn.lastError || (vpn.lastProbe ? (vpn.lastProbe.ok ? `探活正常 ${vpn.lastProbe.latencyMs}ms` : vpn.lastProbe.detail) : '就绪');
+      }
+
+      if (quota && quota.summary) {
+        const qs = quota.summary;
+        $('gw-quota').textContent = `总余 ${qs.totalRemainingPoints ?? '--'} (周期 ${qs.dailyRemainingPct ?? '--'}% · 临时 ${qs.walletBalancePoints ?? '--'})`;
+      } else {
+        $('gw-quota').textContent = '暂无缓存（点击「刷新额度」）';
+      }
+
+      if (presets && presets.clients) {
+        presetsMap = presets.clients;
+        renderPreset();
+      }
+    } catch (err) {
+      showToast(err.message || err, true);
+    }
+  }
+
+  $('btn-refresh').onclick = () => { refreshAll(); loadConfig(); };
+  $('btn-open-core').onclick = async () => {
+    const r = await bridge('core:show-window');
+    showToast(r.ok ? '已唤起独立主核窗口' : (r.error || '唤起失败'), !r.ok);
+  };
+  $('btn-vpn-start').onclick = async () => { const r = await bridge('vpn:start'); showToast(r.ok ? 'VPN 已启动' : (r.error || '启动失败'), !r.ok); refreshAll(); };
+  $('btn-vpn-restart').onclick = async () => { const r = await bridge('vpn:restart'); showToast(r.ok ? 'VPN 已重启' : (r.error || '重启失败'), !r.ok); refreshAll(); };
+  $('btn-vpn-stop').onclick = async () => { await bridge('vpn:stop'); showToast('VPN 已停止'); refreshAll(); };
+  $('btn-vpn-probe').onclick = async () => { const r = await bridge('vpn:probe'); showToast(r.ok ? 'VPN 实通探活通过' : 'VPN 探活异常', !r.ok); refreshAll(); };
+  document.querySelectorAll('[data-proxy]').forEach((btn) => {
+    btn.onclick = async () => {
+      const r = await bridge('vpn:proxy-mode', { mode: btn.dataset.proxy });
+      showToast(r.ok ? `系统代理已切换为 ${btn.dataset.proxy}` : (r.error || '切换失败'), !r.ok);
+      refreshAll();
+    };
+  });
+  $('btn-probe').onclick = async () => {
+    const r = await bridge('gateway:probe');
+    showToast(`探测结论: ${r.selectedRoute || 'unavailable'} (直连: ${r.directUsable ? '通' : '否'})`, !r.ok);
+    refreshAll();
+  };
+  $('btn-quota').onclick = async () => { await bridge('quota:refresh', {}); showToast('算力额度已刷新'); refreshAll(); };
+  $('btn-waf-clear').onclick = async () => { const r = await bridge('waf:clear'); showToast(`已清空 ${r.cleared || 0} 条 WAF 学习规则`); };
+  $('btn-copy-provider').onclick = async () => { const r = await bridge('clipboard:provider-config'); showToast(r.ok ? '已复制兼容服务配置' : (r.error || '复制失败'), !r.ok); };
+  $('btn-copy-preset').onclick = async () => {
+    if (!currentPresetText) return;
+    const r = await bridge('clipboard:copy', { text: currentPresetText });
+    showToast(r.ok ? '已复制当前客户端配置预设' : (r.error || '复制失败'), !r.ok);
+  };
+  document.querySelectorAll('#client-tabs .tab').forEach((btn) => {
+    btn.onclick = () => {
+      activeClient = btn.dataset.client;
+      document.querySelectorAll('#client-tabs .tab').forEach((b) => b.classList.toggle('active', b === btn));
+      renderPreset();
+    };
+  });
+  $('btn-cfg-reload').onclick = loadConfig;
+  $('cfg-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const keys = $('f-keys').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const patch = {
+      baseUrl: $('f-base-url').value.trim(),
+      gatewayPort: Number($('f-port').value) || 41900,
+      endpointMode: $('f-mode').value,
+      studentId: $('f-student').value.trim(),
+      directFirst: $('f-direct').value === 'true',
+    };
+    if ($('f-password').value) patch.password = $('f-password').value;
+    if (keys.length) patch.apiKeys = keys;
+    const res = await bridge('config:write', patch);
+    if (res && res.ok) {
+      $('f-password').value = '';
+      $('f-keys').value = '';
+      showToast('已同步到独立主核' + (res.restarted ? '（网关已重启）' : '（热生效）'));
+      refreshAll();
+    } else {
+      showToast('保存失败: ' + ((res && (res.errors ? res.errors.join('; ') : res.error)) || '未知错误'), true);
+    }
+  };
+
+  refreshAll();
+  loadConfig();
+})();
+</script>
+</body>
+</html>

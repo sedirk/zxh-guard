@@ -1,0 +1,17 @@
+{
+  "name": "@zxh-nuaa-connect/core-node",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Standalone Node.js AI gateway & control API v2 backend for zxh-nuaa-connect (zero PI-Desktop host coupling).",
+  "main": "lib/core-service.js",
+  "bin": {
+    "zxh-core-server": "bin/zxh-core-server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node bin/zxh-core-server.js"
+  },
+  "license": "AGPL-3.0-or-later"
+}

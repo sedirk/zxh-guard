@@ -1,4 +1,10 @@
-# zxh-guard 项目开发与打包规范
+# zxh-nuaa-connect 项目开发与打包规范（v2.0.0）
+
+## 架构边界
+
+- **独立主核**（`apps/core-tauri` + `packages/core-node` + `lib/`）：独立运行的 Tauri 2 桌面应用与本地智小航 AI 网关 + 统一单会话 Rust 校园 VPN 守护/探活/PAC/系统代理。数据目录位于 `%APPDATA%\zxh-nuaa-connect`，运行态发现文件位于 `%LOCALAPPDATA%\zxh-nuaa-connect\core-runtime.json`。
+- **轻量薄桥接插件**（`packages/pi-desktop-plugin`，ID `local.zxh-nuaa-connect`）：仅保留 PI-Desktop 宿主集成（服务生命周期、上下文浮卡、命令、面板），严禁在薄桥接插件中重新引入 VPN 进程拉起或本地网关实例，必须通过 `/api/v2/*` 与 `/internal/window/show` 同主核通信。
+- **向后兼容层**：仓库根目录的 `main.js` / `manifest.json` / `renderer/` 保留供 1.x 60 套件回归测试与历史迁移验证，新功能演进集中在 `apps/core-tauri`、`packages/core-node` 与 `packages/pi-desktop-plugin`。
 
 ## `.piplug` 打包硬性规则（防复发）
 
@@ -19,22 +25,21 @@ PLUGIN_INVALID: only store-compressed piplug supported
 3. **标准打包与校验方式**：
    - 使用仓库内置的纯 Node.js ZIP STORE 打包器 `scripts/pack-piplug.js`（打包后自动执行 Local Header 顺序扫描 + Central Directory + CRC-32 断言）：
      ```powershell
-     # 本机无全局 node 时，使用 ELECTRON_RUN_AS_NODE=1 搭配 PI-Desktop.exe
-     $env:ELECTRON_RUN_AS_NODE = "1"
-     & "C:\Program Files\PI-Desktop\PI-Desktop.exe" .\scripts\pack-piplug.js --source <stagingDir> --out <out.piplug>
+     node .\scripts\pack-piplug.js --source .\packages\pi-desktop-plugin --out .\dist\local.zxh-nuaa-connect-2.0.0-bridge.piplug
+     # 若本机无全局 node，可使用 ELECTRON_RUN_AS_NODE=1 搭配 PI-Desktop.exe
      ```
    - 无论使用 `PluginPack` 还是 `scripts/pack-piplug.js` 产出 `.piplug`，**上传 GitHub Release 前必须执行验包**：
      ```powershell
-     $env:ELECTRON_RUN_AS_NODE = "1"
-     & "C:\Program Files\PI-Desktop\PI-Desktop.exe" .\scripts\pack-piplug.js --verify dist\local.zhixiaohang-guard-<ver>-full.piplug dist\local.zhixiaohang-guard-<ver>-slim.piplug
+     node .\scripts\pack-piplug.js --verify .\dist\local.zxh-nuaa-connect-2.0.0-bridge.piplug
      ```
 
-## 发布前检查清单（zxh-guard）
+## 发布前检查清单（zxh-nuaa-connect v2.0.0）
 
-- 区分 **slim**（不含 `bin/zju-connect.exe`）与 **full**（含哈希固定校验通过的 `bin/zju-connect.exe`）两个发行包，并同步生成 `dist/SHA256SUMS.txt`。
-- **严禁**将 `checkpoints/`、`config.json`、`.models-upstream.json`、`MvSDKLog/`、`dist/`、`.git/` 或任何个人凭证/日志打包或提交。
+- 产物同步生成 `dist/SHA256SUMS.txt`；第三方 `bin/zju-connect.exe` 保持固定 SHA-256 校验（`aee7d8dbbf4db98fbff2b36d657094d95f3f6209dc3168914c62aea01a8732be`）。
+- **严禁**将 `checkpoints/`、`config.json`、`.models-upstream.json`、`MvSDKLog/`、根 `dist/`、`.git/`、`apps/core-tauri/src-tauri/target/` 或任何个人凭证/日志打包或提交。
 - 发布前必须全部通过：
-  1. `test/run-tests.js` 与 `test/guard-cors-tests.js`
-  2. `PluginCheck`
-  3. `scripts/check-publication.js`（Git 索引 + 解压后的 slim 目录 + `--full` 解压后的 full 目录）
-  4. `scripts/pack-piplug.js --verify`（验证所有 `.piplug` 均为纯 ZIP STORE `method=0`）
+  1. `test/run-tests.js`、`test/guard-cors-tests.js` 与 `test/v2-core-tests.js`
+  2. `cargo test` 与 `cargo build`（`apps/core-tauri/src-tauri`）
+  3. `PluginCheck`（验证 `packages/pi-desktop-plugin`）
+  4. `scripts/check-publication.js`（Git 索引 + `--directory packages/pi-desktop-plugin --bridge-plugin`）
+  5. `scripts/pack-piplug.js --verify`（验证所有 `.piplug` 均为纯 ZIP STORE `method=0`）
