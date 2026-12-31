@@ -502,7 +502,7 @@ impl UnifiedVpnManager {
     /// Start background watchdog loop to prevent silent disconnects & fake-online hangs.
     pub fn spawn_watchdog(self: &Arc<Self>) {
         let mgr = Arc::clone(self);
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(15));
             loop {
                 tick.tick().await;

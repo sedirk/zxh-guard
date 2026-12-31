@@ -400,6 +400,25 @@ fn setup_system_tray(app: &AppHandle, state: Arc<CoreAppState>) -> tauri::Result
 pub fn run() {
     let app_root = resolve_app_root();
     let data_dir = resolve_data_dir();
+    let crash_dir = data_dir.clone();
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = std::fs::create_dir_all(&crash_dir);
+        let log_path = crash_dir.join("crash.log");
+        let bt = std::backtrace::Backtrace::force_capture();
+        let entry = format!(
+            "[{}] PANIC: {}\n{}\n\n",
+            chrono::Local::now().to_rfc3339(),
+            info,
+            bt
+        );
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, entry.as_bytes()));
+        prev_hook(info);
+    }));
     let discovery_path = resolve_discovery_path();
     let migration = migrate_legacy_plugin_config_if_needed(&data_dir);
     let core_token = generate_session_token();
@@ -477,10 +496,11 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let state = window.state::<Arc<CoreAppState>>();
-                if !state.quitting.load(Ordering::SeqCst) {
-                    api.prevent_close();
-                    let _ = window.hide();
+                if let Some(state) = window.try_state::<Arc<CoreAppState>>() {
+                    if !state.quitting.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
                 }
             }
         })
@@ -503,9 +523,10 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::ExitRequested { api, .. } = event {
-            let state = app_handle.state::<Arc<CoreAppState>>();
-            if !state.quitting.load(Ordering::SeqCst) {
-                api.prevent_exit();
+            if let Some(state) = app_handle.try_state::<Arc<CoreAppState>>() {
+                if !state.quitting.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
             }
         }
     });

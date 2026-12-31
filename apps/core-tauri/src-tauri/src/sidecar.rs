@@ -146,15 +146,16 @@ impl NodeSidecarManager {
 
     async fn start_locked(self: &Arc<Self>) -> Result<SidecarStatus, String> {
         // Check if already running
-        {
+        let already_alive = {
             let mut cg = self.child.lock().await;
-            if let Some(c) = cg.as_mut() {
-                if matches!(c.try_wait(), Ok(None)) {
-                    return Ok(self.status().await);
-                }
+            match cg.as_mut() {
+                Some(c) => matches!(c.try_wait(), Ok(None)),
+                None => false,
             }
+        };
+        if already_alive {
+            return Ok(self.status().await);
         }
-
         let node_bin = locate_node_binary(&self.app_root).ok_or_else(|| {
             "未找到 Node.js 运行时（请安装 Node.js LTS 或将便携 node.exe 放入 runtime/node/）"
                 .to_string()
@@ -223,8 +224,10 @@ impl NodeSidecarManager {
             if let Some(ref c) = client {
                 if let Ok(resp) = c.get(format!("{}/api/v2/health", url)).send().await {
                     if resp.status().is_success() {
-                        let mut inner = self.inner.write().await;
-                        inner.running = true;
+                        {
+                            let mut inner = self.inner.write().await;
+                            inner.running = true;
+                        }
                         return Ok(self.status().await);
                     }
                 }
