@@ -6,13 +6,14 @@
   - 拆分为独立运行主核（`apps/core-tauri` + `packages/core-node`）与轻量 PI-Desktop 薄桥接插件（`packages/pi-desktop-plugin`，插件 ID `local.zxh-nuaa-connect`）。
   - 独立数据目录迁至 `%APPDATA%\zxh-nuaa-connect`（首次启动无损迁移旧插件 `config.json`），运行态发现文件写入 `%LOCALAPPDATA%\zxh-nuaa-connect\core-runtime.json`。
 - **Tauri 2 + Rust 独立主核（`apps/core-tauri`）**：
-  - 内置系统托盘、暗色工作台（概览 / 多客户端接入 / 校园 VPN / 配置与引擎）、独立本地控制面（`control_server.rs`，提供 `/proxy.pac`、`/internal/health`、`/internal/vpn/*` 与 `/internal/window/show`）及受管 Node Sidecar 生命周期（`sidecar.rs`）。
+  - 内置系统托盘、暗色五页签工作台（概览与 VPN 守护 / 多账号号池与双开关端点 / 实时模型定价与多客户端一键接入 / 网关与安全配置 / 诊断与实时日志）、独立本地控制面（`control_server.rs`，提供 `/proxy.pac`、`/internal/health`、`/internal/vpn/*` 与 `/internal/window/show`）及受管 Node Sidecar 生命周期（`sidecar.rs`）。
+  - 完整继承 1.12.0 多账号轮询、按周期重置自动编排、RPM 同层分流、顺序/并发双开关热协调与实时模型单价/峰谷查询；修复冷启动配置加载竞态、暗色模式下模型卡片/复制态/Toast 高对比度样式，以及 5 秒状态轮询保留代码/日志选区不打断复制。
   - **统一单会话 Rust VPN 守护（`vpn.rs` + `job_guard.rs` + `sysproxy.rs` + `pac.rs`）**：Windows Job Object（`KILL_ON_JOB_CLOSE`）根除孤儿进程；用真实校内 HTTPS 业务探活替代仅端口检测；识别异地登录踢下线进入 `kicked` 终态防重连风暴；原生 WinINet API 代理切换带快照备份与退出恢复；Node 后端通过 `lib/vpn-provider.js` 委托 Rust 唯一 VPN 会话，彻底消灭多实例互踢断联。
 - **多客户端接入支持（`packages/core-node/lib/client-presets.js` + `lib/gateway.js` + `lib/responses-compat.js`）**：
   - 保证 **PI-Desktop** 原功能零退化，并新增 **Codex（CC Switch / OpenAI Responses）**、**Antigravity（CC Switch / OpenAI & Anthropic）** 与 **DSH（参考原版 `zxh-guard`）** 一键接入预设。
   - 网关新增共享容量冷却窗口（冷却期内 200 空流自动转 HTTP 429 + `Retry-After` + `retry_after_seconds`，非冷却期保持 502）、占位密钥剥离与 `Authorization` / `x-api-key` 双头注入、以及 Codex OpenAI Responses 完整请求/流式兼容增强。
 - **薄桥接 PI-Desktop 插件（`packages/pi-desktop-plugin`）**：
-  - 仅 6 个文件（约 84 KB）、零本地网关与零 VPN 进程依赖，通过 `core-runtime.json` 自动发现主核，完整保留 8 项快捷命令、上下文状态浮卡（离线优雅回退）、协议桥接通知轮询与唤起独立 Tauri 2 主核窗口。
+  - 零本地网关与零 VPN 进程依赖，通过 `core-runtime.json` 自动发现主核，完整保留 8 项快捷命令、上下文状态浮卡（离线优雅回退）、实时模型定价快捷查询、协议桥接通知轮询与唤起独立 Tauri 2 主核窗口。
 
 ## 1.12.0
 - **彻底移除「1214+峰谷计费模式 (实验性)」并保持旧配置向后兼容（`lib/ds1214-bypass.js` 已删除 + `lib/config.js` + `lib/config-admin.js` + `lib/gateway.js` + `main.js` + `renderer/config.html` + `config.example.json` + `manifest.json` + `README.md`）**：

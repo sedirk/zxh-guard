@@ -62,11 +62,26 @@
   }
   .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
   .toast {
-    position: fixed; right: 16px; bottom: 16px; background: #262b35; border: 1px solid var(--accent);
-    padding: 8px 12px; border-radius: 8px; font-size: 12px; max-width: 420px; display: none;
+    position: fixed; right: 16px; bottom: 16px; z-index: 9999;
+    background: rgba(6, 95, 70, 0.96); border: 1px solid #34d399; color: #f0fdf4;
+    padding: 9px 13px; border-radius: 8px; font-size: 12px; font-weight: 500;
+    max-width: 420px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55); display: none;
   }
   .toast.show { display: block; }
-  .toast.err { border-color: var(--err); }
+  .toast.err { background: rgba(127, 29, 29, 0.96); border-color: #f87171; color: #fef2f2; }
+  .btn.copied, .m-chip.copied {
+    background: rgba(16, 185, 129, 0.24) !important;
+    border-color: #34d399 !important;
+    color: #ecfdf5 !important;
+    font-weight: 600;
+  }
+  .m-chip.copied { align-items: center; justify-content: center; }
+  .models-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; margin-top: 8px; }
+  .m-chip { text-align: left; border: 1px solid var(--border); background: #121419; color: var(--text); border-radius: 7px; padding: 7px 9px; cursor: pointer; font-size: 12px; display: flex; flex-direction: column; gap: 3px; }
+  .m-chip:hover { border-color: var(--accent); background: rgba(76,141,255,.1); }
+  .m-chip-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .m-chip-id { font-family: Consolas, monospace; font-weight: 600; color: #93c5fd; word-break: break-all; }
+  .m-chip-sub { font-size: 11px; color: var(--muted); font-family: Consolas, monospace; }
 </style>
 </head>
 <body>
@@ -122,9 +137,22 @@
       <div class="row">
         <button class="btn primary" id="btn-probe">网络诊断</button>
         <button class="btn" id="btn-quota">刷新额度</button>
+        <button class="btn" id="btn-models">查询实时模型/定价</button>
         <button class="btn" id="btn-waf-clear">清空 WAF 学习</button>
         <button class="btn" id="btn-copy-provider">复制兼容配置</button>
       </div>
+    </section>
+
+    <section class="card full" id="models-card" style="display:none">
+      <div class="card-head">
+        <h2>实时可用模型与算力单价（点击卡片复制模型 ID）</h2>
+        <div class="row">
+          <input id="f-model-search" placeholder="筛选模型 ID / 厂商..." style="background:#121419;border:1px solid var(--border);border-radius:6px;color:var(--text);padding:4px 8px;font-size:12px;width:190px;">
+          <button class="btn" id="btn-models-refresh">重新拉取</button>
+        </div>
+      </div>
+      <div class="sub" id="models-summary">点击「查询实时模型/定价」同步上游目录。</div>
+      <div class="models-grid" id="models-grid"></div>
     </section>
 
     <section class="card full">
@@ -144,7 +172,7 @@
 
     <section class="card full">
       <div class="card-head">
-        <h2>主核快捷配置同步（直接写入主核 config.json 并热生效）</h2>
+        <h2>主核快捷配置同步（完整多账号排序/自动优先级/双开关端点请点右上角「唤起独立主核窗口」）</h2>
         <span class="sub" id="cfg-file"></span>
       </div>
       <form id="cfg-form">
@@ -187,6 +215,25 @@
     el.className = 'toast show' + (isErr ? ' err' : '');
     clearTimeout(el._t);
     el._t = setTimeout(() => { el.className = 'toast'; }, 3600);
+  }
+
+  function flashCopied(btn) {
+    if (!btn) return;
+    if (!btn.classList.contains('copied')) {
+      btn._origHtml = btn.innerHTML;
+      if (btn.classList.contains('m-chip')) {
+        const h = btn.offsetHeight;
+        if (h > 0) btn.style.minHeight = h + 'px';
+      }
+    }
+    btn.textContent = '✓ 已复制';
+    btn.classList.add('copied');
+    clearTimeout(btn._copyT);
+    btn._copyT = setTimeout(() => {
+      if (typeof btn._origHtml === 'string') btn.innerHTML = btn._origHtml;
+      btn.classList.remove('copied');
+      if (btn.classList.contains('m-chip')) btn.style.minHeight = '';
+    }, 1500);
   }
 
   async function bridge(channel, payload) {
@@ -285,8 +332,20 @@
 
   $('btn-refresh').onclick = () => { refreshAll(); loadConfig(); };
   $('btn-open-core').onclick = async () => {
-    const r = await bridge('core:show-window');
-    showToast(r.ok ? '已唤起独立主核窗口' : (r.error || '唤起失败'), !r.ok);
+    const btn = $('btn-open-core');
+    btn.disabled = true;
+    try {
+      const r = await bridge('core:show-window');
+      if (r && r.ok) {
+        showToast(r.launched ? '正在启动 zxh-nuaa-connect 独立主核...' : '已唤起独立主核窗口');
+      } else {
+        showToast((r && r.error) || '唤起失败，请确认 zxh-nuaa-connect 已安装并运行', true);
+      }
+    } catch (err) {
+      showToast('唤起独立主核异常: ' + ((err && err.message) || err), true);
+    } finally {
+      setTimeout(() => { btn.disabled = false; }, 400);
+    }
   };
   $('btn-vpn-start').onclick = async () => { const r = await bridge('vpn:start'); showToast(r.ok ? 'VPN 已启动' : (r.error || '启动失败'), !r.ok); refreshAll(); };
   $('btn-vpn-restart').onclick = async () => { const r = await bridge('vpn:restart'); showToast(r.ok ? 'VPN 已重启' : (r.error || '重启失败'), !r.ok); refreshAll(); };
@@ -305,11 +364,86 @@
     refreshAll();
   };
   $('btn-quota').onclick = async () => { await bridge('quota:refresh', {}); showToast('算力额度已刷新'); refreshAll(); };
+  let cachedModels = [];
+  function renderBridgeModels() {
+    const grid = $('models-grid');
+    if (!grid) return;
+    const q = ($('f-model-search') ? $('f-model-search').value : '').trim().toLowerCase();
+    const list = cachedModels.filter((m) => !q || (`${m.id} ${m.displayName || ''} ${m.vendor || m.owned_by || ''}`).toLowerCase().includes(q));
+    grid.innerHTML = '';
+    if (!list.length) {
+      grid.innerHTML = '<div class="sub">无匹配模型</div>';
+      return;
+    }
+    list.forEach((m) => {
+      const p = m.pricing || {};
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'm-chip';
+      const head = document.createElement('div');
+      head.className = 'm-chip-head';
+      const idEl = document.createElement('span');
+      idEl.className = 'm-chip-id';
+      idEl.textContent = m.id;
+      head.appendChild(idEl);
+      if (p.badge) {
+        const tag = document.createElement('span');
+        tag.className = 'badge ' + (p.tone === 'bad' ? 'err' : (p.tone === 'warn' ? 'warn' : 'ok'));
+        tag.textContent = p.badge;
+        head.appendChild(tag);
+      }
+      btn.appendChild(head);
+      const sub = document.createElement('div');
+      sub.className = 'm-chip-sub';
+      const ctx = m.contextWindow >= 1000 ? `${Math.round(m.contextWindow / 1000)}K · ` : '';
+      const pText = p.hasPricing
+        ? (p.isFree ? '免费' : `入${p.effectiveInputPoints ?? '-'}/出${p.effectiveOutputPoints ?? '-'} 算力/M`)
+        : '动态计价';
+      sub.textContent = ctx + pText;
+      btn.appendChild(sub);
+      btn.onclick = async () => {
+        const r = await bridge('clipboard:copy', { text: m.id });
+        if (r && r.ok) flashCopied(btn);
+        showToast(r && r.ok ? ('已复制模型 ID: ' + m.id) : '复制失败', !(r && r.ok));
+      };
+      grid.appendChild(btn);
+    });
+  }
+  async function loadBridgeModels() {
+    $('models-card').style.display = 'block';
+    $('models-summary').textContent = '正在拉取 /v1/models（含实时单价与峰谷倍率）...';
+    try {
+      const r = await bridge('gateway:models', {});
+      if (!r || !r.ok) {
+        $('models-summary').textContent = '拉取失败: ' + ((r && r.error) || '主核未响应');
+        showToast('拉取模型失败', true);
+        return;
+      }
+      cachedModels = Array.isArray(r.models) ? r.models : [];
+      const ps = r.pricingSummary || {};
+      const extra = [];
+      if (Array.isArray(ps.scheduledModels) && ps.scheduledModels.length) extra.push(`分时峰谷 ${ps.scheduledModels.length} 个`);
+      if (Array.isArray(ps.surchargeModels) && ps.surchargeModels.length) extra.push(`高倍率 ${ps.surchargeModels.length} 个`);
+      $('models-summary').textContent = `共 ${cachedModels.length} 个可用模型${extra.length ? ' · ' + extra.join(' · ') : ''}（1 元 = 100 算力值，点击复制 ID）`;
+      renderBridgeModels();
+    } catch (err) {
+      $('models-summary').textContent = '拉取异常: ' + (err.message || err);
+      showToast('拉取模型异常', true);
+    }
+  }
+  $('btn-models').onclick = loadBridgeModels;
+  $('btn-models-refresh').onclick = loadBridgeModels;
+  $('f-model-search').oninput = renderBridgeModels;
   $('btn-waf-clear').onclick = async () => { const r = await bridge('waf:clear'); showToast(`已清空 ${r.cleared || 0} 条 WAF 学习规则`); };
-  $('btn-copy-provider').onclick = async () => { const r = await bridge('clipboard:provider-config'); showToast(r.ok ? '已复制兼容服务配置' : (r.error || '复制失败'), !r.ok); };
+  $('btn-copy-provider').onclick = async () => {
+    const r = await bridge('clipboard:provider-config');
+    if (r && r.ok) flashCopied($('btn-copy-provider'));
+    showToast(r.ok ? '已复制兼容服务配置' : (r.error || '复制失败'), !r.ok);
+  };
   $('btn-copy-preset').onclick = async () => {
     if (!currentPresetText) return;
     const r = await bridge('clipboard:copy', { text: currentPresetText });
+    if (r && r.ok) flashCopied($('btn-copy-preset'));
     showToast(r.ok ? '已复制当前客户端配置预设' : (r.error || '复制失败'), !r.ok);
   };
   document.querySelectorAll('#client-tabs .tab').forEach((btn) => {

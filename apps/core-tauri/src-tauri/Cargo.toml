@@ -32,4 +32,5 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Registry",
     "Win32_Networking_WinInet",
     "Win32_Security",
+    "Win32_UI_WindowsAndMessaging",
 ] }

@@ -60,9 +60,59 @@ pub fn resolve_discovery_path() -> PathBuf {
     resolve_data_dir().join("core-runtime.json")
 }
 
+/// Parse a version directory name like "1.11.4" or "1.9.2_ds1214" into a numeric sort key.
+fn parse_semver_key(name: &str) -> (u32, u32, u32, String) {
+    let clean = name.trim().trim_start_matches('v');
+    let mut nums = [0u32; 3];
+    for (i, part) in clean.split('.').take(3).enumerate() {
+        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        nums[i] = digits.parse::<u32>().unwrap_or(0);
+    }
+    (nums[0], nums[1], nums[2], name.to_string())
+}
+
+/// Collect candidate legacy config.json paths in priority order:
+/// 1. `~/.pi-desktop/plugins/data/local.zhixiaohang-guard/config.json` (1.2.0+ plugin data dir)
+/// 2. `~/.pi-desktop/plugins/cache/backup/local.zhixiaohang-guard/<ver>/config.json` (highest semver first)
+pub fn collect_legacy_config_candidates_from_home(home: &Path) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let plugins_root = home.join(".pi-desktop").join("plugins");
+    candidates.push(
+        plugins_root
+            .join("data")
+            .join("local.zhixiaohang-guard")
+            .join("config.json"),
+    );
+
+    let backup_root = plugins_root
+        .join("cache")
+        .join("backup")
+        .join("local.zhixiaohang-guard");
+    if let Ok(entries) = fs::read_dir(&backup_root) {
+        let mut versioned: Vec<((u32, u32, u32, String), PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let cfg = path.join("config.json");
+            if cfg.is_file() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                versioned.push((parse_semver_key(&name), cfg));
+            }
+        }
+        versioned.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, cfg) in versioned {
+            candidates.push(cfg);
+        }
+    }
+    candidates
+}
+
 /// Non-destructive first-run migration from legacy PI-Desktop 1.x plugin data dir
-/// (`~/.pi-desktop/plugins/data/local.zhixiaohang-guard/config.json`) into the
-/// standalone core data dir (`%APPDATA%\zxh-nuaa-connect\config.json`).
+/// (`~/.pi-desktop/plugins/data/local.zhixiaohang-guard/config.json`, falling back to
+/// `~/.pi-desktop/plugins/cache/backup/local.zhixiaohang-guard/<latest>/config.json`)
+/// into the standalone core data dir (`%APPDATA%\zxh-nuaa-connect\config.json`).
 pub fn migrate_legacy_plugin_config_if_needed(data_dir: &Path) -> MigrationReport {
     let _ = fs::create_dir_all(data_dir);
     let target = data_dir.join("config.json");
@@ -75,16 +125,9 @@ pub fn migrate_legacy_plugin_config_if_needed(data_dir: &Path) -> MigrationRepor
         };
     }
 
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(
-            home.join(".pi-desktop")
-                .join("plugins")
-                .join("data")
-                .join("local.zhixiaohang-guard")
-                .join("config.json"),
-        );
-    }
+    let candidates = dirs::home_dir()
+        .map(|h| collect_legacy_config_candidates_from_home(&h))
+        .unwrap_or_default();
 
     for src in candidates {
         if src.exists() {
@@ -142,6 +185,12 @@ pub fn write_runtime_discovery(info: &CoreRuntimeDiscovery) -> Result<PathBuf, S
     Ok(path)
 }
 
+pub fn read_runtime_discovery() -> Option<CoreRuntimeDiscovery> {
+    let path = resolve_discovery_path();
+    let raw = fs::read_to_string(&path).ok()?;
+    serde_json::from_str::<CoreRuntimeDiscovery>(raw.trim_start_matches('\u{feff}')).ok()
+}
+
 pub fn clear_runtime_discovery_if_owned(expected_pid: u32) {
     let path = resolve_discovery_path();
     if let Ok(raw) = fs::read_to_string(&path) {
@@ -152,7 +201,6 @@ pub fn clear_runtime_discovery_if_owned(expected_pid: u32) {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +218,32 @@ mod tests {
         assert!(!report.migrated);
         assert_eq!(report.reason, "target_exists");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_candidates_include_backup_versions_descending() {
+        let root = std::env::temp_dir().join(format!(
+            "zxh-nuaa-connect-legacy-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let bk = root
+            .join(".pi-desktop")
+            .join("plugins")
+            .join("cache")
+            .join("backup")
+            .join("local.zhixiaohang-guard");
+        fs::create_dir_all(bk.join("1.0.0")).unwrap();
+        fs::create_dir_all(bk.join("1.1.4")).unwrap();
+        fs::create_dir_all(bk.join("1.11.4")).unwrap();
+        fs::write(bk.join("1.0.0").join("config.json"), "{}").unwrap();
+        fs::write(bk.join("1.1.4").join("config.json"), "{}").unwrap();
+
+        let list = collect_legacy_config_candidates_from_home(&root);
+        assert_eq!(list.len(), 3);
+        assert!(list[0].ends_with(Path::new("data").join("local.zhixiaohang-guard").join("config.json")));
+        assert!(list[1].ends_with(Path::new("1.1.4").join("config.json")));
+        assert!(list[2].ends_with(Path::new("1.0.0").join("config.json")));
+        let _ = fs::remove_dir_all(&root);
     }
 }

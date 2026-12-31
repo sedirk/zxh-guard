@@ -217,6 +217,49 @@ function fetchLocalJson(port, reqPath, timeoutMs = 20_000) {
   });
 }
 
+function postLoopbackJson(baseUrl, reqPath, bodyObj = {}, extraHeaders = {}, timeoutMs = 5_000) {
+  return new Promise((resolve, reject) => {
+    let target;
+    try {
+      target = new URL(reqPath, `${String(baseUrl || '').replace(/\/+$/, '')}/`);
+    } catch (err) {
+      return reject(err);
+    }
+    const payload = Buffer.from(JSON.stringify(bodyObj || {}), 'utf8');
+    const req = http.request({
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || 80,
+      path: `${target.pathname}${target.search}`,
+      method: 'POST',
+      timeout: timeoutMs,
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json; charset=utf-8',
+        'content-length': String(payload.length),
+        ...extraHeaders,
+      },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+        resolve({
+          ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300,
+          status: res.statusCode || 0,
+          text,
+          json,
+        });
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error(`loopback POST timeout after ${timeoutMs}ms`)));
+    req.on('error', reject);
+    req.write(payload);
+    req.end();
+  });
+}
 function createCoreService(options = {}) {
   const packageRoot = options.packageRoot || process.env.ZXH_CORE_APP_ROOT || REPO_ROOT;
   const dataPath = options.dataPath || resolveDefaultDataPath();
@@ -292,6 +335,7 @@ function createCoreService(options = {}) {
         version: '2.0.0',
         rustVpnManaged,
         running: false,
+        baseUrl: config ? config.baseUrl : '',
         configuredPort: config ? config.gatewayPort : 41900,
         sequentialEndpointEnabled: cfgSwitches.sequentialEndpointEnabled,
         concurrentEndpointEnabled: cfgSwitches.concurrentEndpointEnabled,
@@ -310,6 +354,7 @@ function createCoreService(options = {}) {
       version: '2.0.0',
       rustVpnManaged,
       running: true,
+      baseUrl: snap.baseUrl,
       port: snap.port,
       primaryPort: snap.primaryPort || snap.port || null,
       ports: snap.ports || [],
@@ -341,6 +386,7 @@ function createCoreService(options = {}) {
       proxyEnvRemoved,
       counters: snap.counters,
       recentRequests: snap.recentRequests || [],
+      sanitize: snap.sanitize || null,
       protocolBridge: snap.protocolBridge,
       tunnel: t,
       browseVpn: rustVpnManaged ? t : { state: 'stopped', pid: null },
@@ -399,6 +445,7 @@ function createCoreService(options = {}) {
           version: '2.0.0',
           pid: process.pid,
           rustVpnManaged,
+          rustControlUrl: rustControlUrl || '',
           running: Boolean(gateway),
           primaryPort: snap ? (snap.primaryPort || snap.port || config.gatewayPort) : (config ? config.gatewayPort : 41900),
           ports: snap ? (snap.ports || []) : [],
@@ -406,6 +453,30 @@ function createCoreService(options = {}) {
         });
       }
 
+      if (method === 'POST' && pathname === '/api/v2/window/show') {
+        if (!rustControlUrl) {
+          return sendJson(res, 503, {
+            ok: false,
+            error: '当前核心以无窗口 Node 模式运行（未连接 Tauri 2 Rust 主核），请启动 zxh-nuaa-connect 桌面主程序。',
+          });
+        }
+        try {
+          const headers = rustControlToken ? { 'x-zxh-core-token': rustControlToken } : {};
+          const r = await postLoopbackJson(rustControlUrl, '/internal/window/show', {}, headers, 3_000);
+          return sendJson(res, r.ok ? 200 : 502, {
+            ok: Boolean(r.ok && r.json && r.json.ok),
+            status: r.status,
+            rustControlUrl,
+            ...(r.json && typeof r.json === 'object' ? r.json : {}),
+          });
+        } catch (err) {
+          return sendJson(res, 502, {
+            ok: false,
+            rustControlUrl,
+            error: `转发窗口唤起至 Rust 主核失败：${(err && err.message) || err}`,
+          });
+        }
+      }
       if (method === 'GET' && pathname === '/api/v2/status') {
         if (rustVpnManaged && tunnel && typeof tunnel.syncStatus === 'function') {
           await tunnel.syncStatus().catch(() => {});

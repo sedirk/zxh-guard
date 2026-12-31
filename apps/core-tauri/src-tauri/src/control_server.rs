@@ -123,10 +123,14 @@ async fn handle_conn(
     // Window focus endpoint can be triggered by trusted loopback bridge or with token
     if method == "POST" && path == "/internal/window/show" {
         on_show_window();
-        write_json(&mut stream, 200, &json!({ "ok": true })).await;
+        write_json(
+            &mut stream,
+            200,
+            &json!({ "ok": true, "shown": true, "pid": std::process::id() }),
+        )
+        .await;
         return Ok(());
     }
-
     // Mutating / internal VPN control routes require core token
     if !token.is_empty() && header_token != token {
         write_json(

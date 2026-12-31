@@ -8,6 +8,7 @@
  *   3. Loopback fallback `http://127.0.0.1:41900`
  */
 
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
@@ -25,12 +26,19 @@ function resolveRuntimeDiscoveryPath(env = process.env) {
   if (env.ZXH_CORE_RUNTIME_FILE && String(env.ZXH_CORE_RUNTIME_FILE).trim()) {
     return String(env.ZXH_CORE_RUNTIME_FILE).trim();
   }
-  if (process.platform === 'win32' && env.LOCALAPPDATA) {
-    return path.join(env.LOCALAPPDATA, 'zxh-nuaa-connect', 'core-runtime.json');
+  if (process.platform === 'win32') {
+    if (env.LOCALAPPDATA && String(env.LOCALAPPDATA).trim()) {
+      return path.join(String(env.LOCALAPPDATA).trim(), 'zxh-nuaa-connect', 'core-runtime.json');
+    }
+    const winFallback = path.join(os.homedir(), 'AppData', 'Local', 'zxh-nuaa-connect', 'core-runtime.json');
+    if (fs.existsSync(winFallback)) return winFallback;
+    if (env.USERPROFILE && String(env.USERPROFILE).trim()) {
+      return path.join(String(env.USERPROFILE).trim(), 'AppData', 'Local', 'zxh-nuaa-connect', 'core-runtime.json');
+    }
+    return winFallback;
   }
   return path.join(os.homedir(), '.zxh-nuaa-connect', 'core-runtime.json');
 }
-
 function readRuntimeDiscovery(env = process.env) {
   const filePath = resolveRuntimeDiscoveryPath(env);
   if (!fs.existsSync(filePath)) {
@@ -146,13 +154,19 @@ function createCoreClient(options = {}) {
     const ep = resolveEndpoints();
     let health = null;
     let rustHealth = null;
+    let resolvedRustUrl = ep.rustControlUrl;
     try {
       const r = await requestHttp(ep.controlBaseUrl, 'GET', '/api/v2/health', null, 2_500);
-      if (r.ok && r.json) health = r.json;
+      if (r.ok && r.json) {
+        health = r.json;
+        if (!resolvedRustUrl && health.rustControlUrl) {
+          resolvedRustUrl = normalizeBaseUrl(health.rustControlUrl);
+        }
+      }
     } catch { /* core offline */ }
-    if (ep.rustControlUrl) {
+    if (resolvedRustUrl) {
       try {
-        const rr = await requestHttp(ep.rustControlUrl, 'GET', '/internal/health', null, 2_000);
+        const rr = await requestHttp(resolvedRustUrl, 'GET', '/internal/health', null, 2_000);
         if (rr.ok && rr.json) rustHealth = rr.json;
       } catch { /* rust core offline */ }
     }
@@ -160,34 +174,98 @@ function createCoreClient(options = {}) {
       online: Boolean(health && health.ok),
       rustOnline: Boolean(rustHealth && rustHealth.ok),
       ...ep,
+      rustControlUrl: resolvedRustUrl,
       health,
       rustHealth,
     };
   }
 
-  async function showCoreWindow() {
-    const ep = resolveEndpoints();
-    if (!ep.rustControlUrl) {
-      return {
-        ok: false,
-        error: '未检测到运行中的 Tauri 2 Rust 主核（core-runtime.json 中无 rustControlUrl），请先启动 zxh-nuaa-connect 独立主核。',
-        discoveryPath: ep.discoveryPath,
-        exePath: ep.exePath,
-      };
+  function findLaunchableCoreExe(ep) {
+    const candidates = [];
+    if (ep && ep.exePath) candidates.push(ep.exePath);
+    if (process.platform === 'win32') {
+      const user = os.userInfo ? (() => { try { return os.userInfo().username; } catch { return ''; } })() : '';
+      if (env.LOCALAPPDATA) {
+        candidates.push(path.join(env.LOCALAPPDATA, 'zxh-nuaa-connect', 'zxh-nuaa-connect.exe'));
+      }
+      candidates.push(path.join(os.homedir(), 'AppData', 'Local', 'zxh-nuaa-connect', 'zxh-nuaa-connect.exe'));
+      if (user) {
+        candidates.push(path.join('D:\\Users', user, 'AppData', 'Local', 'zxh-nuaa-connect', 'zxh-nuaa-connect.exe'));
+      }
+      candidates.push('C:\\Program Files\\zxh-nuaa-connect\\zxh-nuaa-connect.exe');
     }
-    try {
-      const r = await requestHttp(ep.rustControlUrl, 'POST', '/internal/window/show', {}, 3_000);
-      return { ok: Boolean(r.ok && r.json && r.json.ok), status: r.status, rustControlUrl: ep.rustControlUrl };
-    } catch (err) {
-      return {
-        ok: false,
-        error: `唤起独立主核窗口失败：${(err && err.message) || err}`,
-        rustControlUrl: ep.rustControlUrl,
-        exePath: ep.exePath,
-      };
+    for (const p of candidates) {
+      if (p && fs.existsSync(p)) return p;
     }
+    return '';
   }
 
+  async function showCoreWindow() {
+    const ep = resolveEndpoints();
+    const errors = [];
+
+    // 1. Direct Rust control endpoint from core-runtime.json
+    if (ep.rustControlUrl) {
+      try {
+        const r = await requestHttp(ep.rustControlUrl, 'POST', '/internal/window/show', {}, 3_000);
+        if (r.ok && r.json && r.json.ok) {
+          return { ok: true, via: 'rust-direct', status: r.status, rustControlUrl: ep.rustControlUrl };
+        }
+        errors.push(`rust-direct HTTP ${r.status}`);
+      } catch (err) {
+        errors.push(`rust-direct: ${(err && err.message) || err}`);
+      }
+    }
+
+    // 2. Node core proxy endpoint (/api/v2/window/show) — works even if core-runtime.json is unavailable
+    try {
+      const pr = await requestHttp(ep.controlBaseUrl, 'POST', '/api/v2/window/show', {}, 3_500);
+      if (pr.ok && pr.json && pr.json.ok) {
+        return {
+          ok: true,
+          via: 'node-proxy',
+          status: pr.status,
+          rustControlUrl: (pr.json && pr.json.rustControlUrl) || ep.rustControlUrl,
+        };
+      }
+      if (pr.json && pr.json.error) errors.push(pr.json.error);
+    } catch (err) {
+      errors.push(`node-proxy: ${(err && err.message) || err}`);
+    }
+
+    // 3. Query /api/v2/health to discover rustControlUrl dynamically and retry direct
+    try {
+      const h = await requestHttp(ep.controlBaseUrl, 'GET', '/api/v2/health', null, 2_000);
+      const dynamicRust = h.ok && h.json && h.json.rustControlUrl ? normalizeBaseUrl(h.json.rustControlUrl) : '';
+      if (dynamicRust && dynamicRust !== ep.rustControlUrl) {
+        const r2 = await requestHttp(dynamicRust, 'POST', '/internal/window/show', {}, 3_000);
+        if (r2.ok && r2.json && r2.json.ok) {
+          return { ok: true, via: 'health-discovered', status: r2.status, rustControlUrl: dynamicRust };
+        }
+      }
+    } catch { /* ignore */ }
+
+    // 4. If core is offline and desktop binary is installed locally, launch it
+    const exe = findLaunchableCoreExe(ep);
+    if (exe) {
+      try {
+        const child = spawn(exe, [], { detached: true, stdio: 'ignore', windowsHide: false });
+        child.unref();
+        return { ok: true, launched: true, via: 'spawn', exePath: exe };
+      } catch (err) {
+        errors.push(`spawn: ${(err && err.message) || err}`);
+      }
+    }
+
+    return {
+      ok: false,
+      error: errors.length
+        ? `唤起独立主核窗口失败：${errors.join(' | ')}`
+        : '未检测到运行中的 Tauri 2 Rust 主核，请先启动 zxh-nuaa-connect 独立主核。',
+      discoveryPath: ep.discoveryPath,
+      exePath: ep.exePath,
+    };
+  }
   return {
     resolveEndpoints,
     discoverCore,

@@ -18,10 +18,23 @@
       </div>
 
       <nav class="nav">
-        <button class="nav-btn active" data-tab="overview">概览与 VPN 守护</button>
-        <button class="nav-btn" data-tab="clients">多客户端接入</button>
-        <button class="nav-btn" data-tab="config">账号与网关配置</button>
-        <button class="nav-btn" data-tab="logs">诊断与实时日志</button>
+        <button class="nav-btn active" data-tab="overview">
+          <span>概览与 VPN 守护</span>
+        </button>
+        <button class="nav-btn" data-tab="pool">
+          <span>多账号号池与端点</span>
+          <span class="nav-badge" id="nav-pool-badge">0</span>
+        </button>
+        <button class="nav-btn" data-tab="models">
+          <span>模型查询与客户端</span>
+          <span class="nav-badge" id="nav-models-badge">--</span>
+        </button>
+        <button class="nav-btn" data-tab="config">
+          <span>网关、安全与 VPN</span>
+        </button>
+        <button class="nav-btn" data-tab="logs">
+          <span>诊断与实时观测</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -41,10 +54,11 @@
       <header class="topbar">
         <div>
           <h1 id="page-title">概览与校园 VPN 守护</h1>
-          <p class="subtitle" id="page-subtitle">统一单会话 Rust VPN 守护 · 抗假在线探活 · 本地 AI 网关</p>
+          <p class="subtitle" id="page-subtitle">统一单会话 Rust VPN 守护 · 多账号智能轮询 · 实时定价查询 · 多客户端兼容</p>
         </div>
         <div class="topbar-actions">
           <span class="pill" id="pill-port">网关端口 --</span>
+          <span class="pill" id="pill-mode">模式 --</span>
           <button class="btn btn-ghost btn-sm" id="btn-refresh-all">刷新状态</button>
         </div>
       </header>
@@ -90,9 +104,9 @@
               <code id="pac-url-text">--</code>
               <button class="btn btn-ghost btn-xs" id="btn-copy-pac">复制</button>
             </div>
-            <div class="kv-grid compact">
-              <div><span class="k">系统代理接管</span><span class="v" id="proxy-owned-text">否</span></div>
-              <div><span class="k">历史配置迁移</span><span class="v" id="migration-text">--</span></div>
+            <div class="kv-grid">
+              <div><span class="k">系统代理归属</span><span class="v" id="proxy-owned-text">--</span></div>
+              <div><span class="k">旧版配置迁移</span><span class="v" id="migration-text">--</span></div>
             </div>
           </div>
         </div>
@@ -100,34 +114,196 @@
         <div class="grid-2">
           <div class="card">
             <div class="card-header">
-              <h2>智小航 AI 网关（Node 1.x 核心托管）</h2>
+              <h2>本地 AI 网关状态（多号池 &amp; 协议桥接）</h2>
               <span class="badge" id="gw-state-badge">starting</span>
             </div>
             <div class="kv-grid">
-              <div><span class="k">控制与网关地址</span><span class="v mono" id="gw-url">--</span></div>
-              <div><span class="k">当前出站路由</span><span class="v" id="gw-route">--</span></div>
-              <div><span class="k">号池健康 / 总数</span><span class="v" id="gw-pool">--</span></div>
-              <div><span class="k">总请求 / 冷却转 429</span><span class="v" id="gw-stats">--</span></div>
+              <div><span class="k">监听端口</span><span class="v mono" id="gw-ports">--</span></div>
+              <div><span class="k">当前选路 / 端点模式</span><span class="v" id="gw-route">--</span></div>
+              <div><span class="k">活跃 API 号池</span><span class="v" id="gw-pool">--</span></div>
+              <div><span class="k">守护统计</span><span class="v" id="gw-counters">--</span></div>
             </div>
             <div class="btn-row">
-              <button class="btn btn-secondary" id="btn-sidecar-restart">重启 AI 网关后端</button>
-              <button class="btn btn-ghost" id="btn-gw-probe">全链路探测</button>
-              <button class="btn btn-ghost" id="btn-waf-clear">清空 WAF 学习规则</button>
+              <button class="btn btn-secondary btn-sm" id="btn-gw-probe">全链路连通性探测</button>
+              <button class="btn btn-ghost btn-sm" id="btn-sidecar-restart">重启 AI 网关后端</button>
+              <button class="btn btn-ghost btn-sm" id="btn-waf-clear">清空 WAF 学习规则</button>
             </div>
           </div>
 
           <div class="card">
             <div class="card-header">
-              <h2>账户额度与模型概览</h2>
-              <button class="btn btn-ghost btn-xs" id="btn-quota-refresh">刷新额度</button>
+              <h2>实时算力额度概览</h2>
+              <div class="btn-row">
+                <button class="btn btn-ghost btn-xs" id="btn-goto-pool">管理多账号</button>
+                <button class="btn btn-ghost btn-xs" id="btn-quota-refresh">刷新额度</button>
+              </div>
             </div>
             <div id="quota-summary" class="quota-box">等待 AI 网关就绪...</div>
           </div>
         </div>
       </section>
 
-      <!-- Tab 2: Multi-Client Presets -->
-      <section class="tab-panel" id="tab-clients">
+      <!-- Tab 2: Multi-Account Pool & Dual-Switch Endpoints (1.12.0 Full Parity) -->
+      <section class="tab-panel" id="tab-pool">
+        <div class="card">
+          <div class="card-header">
+            <h2>后端 API Key 多账号号池与算力额度</h2>
+            <div class="btn-row">
+              <span class="field-hint" id="pool-hint"></span>
+              <button class="btn btn-ghost btn-sm" id="btn-pool-quota-refresh">刷新全部额度</button>
+            </div>
+          </div>
+
+          <div id="pool-quota-strip" class="quota-summary">
+            <div class="quota-summary-left">
+              <span class="quota-summary-total" id="pool-quota-total">算力额度：等待同步…</span>
+              <div class="qbar hidden" id="pool-quota-bar"><i id="pool-quota-bar-fill"></i></div>
+              <span class="quota-summary-meta" id="pool-quota-sub"></span>
+            </div>
+            <span class="quota-summary-meta" id="pool-quota-updated">未查询</span>
+          </div>
+
+          <div id="auto-order-banner" class="auto-order-banner">
+            <div class="auto-order-head">
+              <span class="auto-order-title">🔒 已冻结手动顺序 · 按周期重置剩余时间自动编排</span>
+              <span class="auto-order-sub">关闭下方自动优先级开关即无损恢复原手动顺序</span>
+            </div>
+            <div id="auto-order-preview" class="auto-order-preview"></div>
+          </div>
+
+          <div id="api-pool-list" class="api-pool"></div>
+
+          <div class="api-add-footer">
+            <div class="api-add-title">添加新账号 / API Key（支持多账号联合轮询、额度切号与并发分槽）</div>
+            <div class="api-add-bar">
+              <input id="new-api-label" class="api-label-input" type="text" maxlength="60" placeholder="备注（如 主号 / 同学A）" />
+              <input id="new-api-key" class="api-key-input" type="password" placeholder="粘贴新的智小航 API Key (sk-...)" />
+              <button id="btn-add-api-key" type="button" class="btn btn-secondary btn-sm">+ 添加账号</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h2>多号算力调度与轮询策略</h2>
+            </div>
+            <div id="multi-mode-policy-note" class="callout warn hidden"></div>
+            <label class="field">
+              <span>多号算力调度策略</span>
+              <select id="cfg-quota-strategy">
+                <option value="daily_first">周期额度优先（先耗尽各号每日周期额度，再动用临时额度）</option>
+                <option value="priority">严格优先级（按列表顺序依次消耗）</option>
+              </select>
+              <span class="field-hint">实时读取 /v1/me 算力余额（60 秒缓存，1 单位 = 100 算力值），额度耗尽自动无感切号。</span>
+            </label>
+
+            <label class="switch-card" for="cfg-rpm-overflow">
+              <span class="switch-card-text">
+                <span class="switch-card-title">多号并发 RPM 拥塞分流（首选号满载自动分流同层空闲号）</span>
+                <span class="field-hint">默认关闭。每个 Key 独立 RPM 滑动窗口；开启后仅在同额度层级（周期→周期 / 临时→临时）满载时分流，不提前消耗临时额度。</span>
+              </span>
+              <input id="cfg-rpm-overflow" type="checkbox" />
+            </label>
+
+            <label class="switch-card" for="cfg-auto-priority">
+              <span class="switch-card-text">
+                <span class="switch-card-title">按周期重置剩余时间自动编排优先级</span>
+                <span class="field-hint">开启后冻结手动顺序（↑/↓ 锁定），优先消耗距离下次重置最近的周期额度以减少过期浪费；关闭即恢复原顺序。</span>
+              </span>
+              <input id="cfg-auto-priority" type="checkbox" />
+            </label>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>顺序 / 并发双开关端点（热协调，不中断隧道）</h2>
+              <span class="badge ok" id="pool-mode-badge">顺序端点</span>
+            </div>
+
+            <label class="switch-card" for="cfg-seq-enabled">
+              <span class="switch-card-text">
+                <span class="switch-card-title" id="seq-switch-title">顺序端点（主端口 :41900）</span>
+                <span class="field-hint">默认开启。单入口按策略自动轮询多账号池、额度耗尽切号、按重置时间编排与 RPM 分流。</span>
+              </span>
+              <input id="cfg-seq-enabled" type="checkbox" checked />
+            </label>
+
+            <label class="switch-card" for="cfg-con-enabled">
+              <span class="switch-card-text">
+                <span class="switch-card-title" id="con-switch-title">并发端点（槽位端口 :41901+）</span>
+                <span class="field-hint">按账号顺序固定映射 :41901 / :41902…，每个端口严格锁定对应账号、独立限流，适合并发派发子 Agent。</span>
+              </span>
+              <input id="cfg-con-enabled" type="checkbox" />
+            </label>
+
+            <div class="endpoint-box" id="single-endpoint-box">
+              <div class="btn-row" style="justify-content:space-between;">
+                <span>顺序端点（多号轮询池）：<code class="mono" id="seq-endpoint-url" style="color:#4ade80;">http://127.0.0.1:41900/v1</code></span>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-copy-seq-url">复制端点</button>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-copy-provider-guide">复制兼容说明</button>
+                </div>
+              </div>
+              <div class="field-hint" style="margin-top:4px;">API 密钥：客户端填任意占位符（如 sk-local）或留空，真实号池 Key 由主核自动注入。</div>
+            </div>
+
+            <div class="endpoint-box hidden" id="multi-endpoint-box">
+              <div class="btn-row" style="justify-content:space-between;">
+                <span id="multi-endpoint-header" style="color:#7dd3fc;">并发端点：按账号顺序固定映射（严格锁定账号、独立限流）：</span>
+                <button type="button" class="btn btn-ghost btn-xs" id="btn-copy-all-endpoints">复制全部端点</button>
+              </div>
+              <div id="multi-endpoint-list" class="multi-ep-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <button type="button" class="btn btn-primary" id="btn-save-pool">保存号池、轮询策略与端点开关（热生效）</button>
+          <button type="button" class="btn btn-ghost" id="btn-reload-pool">重新读取配置</button>
+          <span class="field-hint" id="pool-save-hint">修改号池与端点开关后点击保存即可热协调生效，不中断校园 VPN 隧道。</span>
+        </div>
+      </section>
+
+      <!-- Tab 3: Models & Multi-Client Presets (1.12.0 Pricing/Models + v2 Presets) -->
+      <section class="tab-panel" id="tab-models">
+        <div class="card">
+          <div class="card-header">
+            <h2>常用主力模型快捷复制与实时定价目录</h2>
+            <div class="btn-row">
+              <select id="models-port-select" style="background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:4px 8px;font-size:12px;">
+                <option value="">默认主端口</option>
+              </select>
+              <button class="btn btn-primary btn-sm" id="btn-load-models">拉取 /v1/models（含实时单价 / 峰谷倍率）</button>
+            </div>
+          </div>
+
+          <div class="chips" id="preset-model-chips">
+            <button type="button" class="copy-model-btn" data-model="minimax-m4" title="全天固定 1× 计价">📋 minimax-m4 <span class="model-tag ok" data-price-tag>1×</span></button>
+            <button type="button" class="copy-model-btn" data-model="glm-5.4" title="全天固定 1× 计价">📋 glm-5.4 <span class="model-tag ok" data-price-tag>1×</span></button>
+            <button type="button" class="copy-model-btn" data-model="step-5" title="全天固定 1× 计价">📋 step-5 <span class="model-tag ok" data-price-tag>1×</span></button>
+            <button type="button" class="copy-model-btn" data-model="deepseek-v4.1-flash" title="支持分时峰谷计价（点击拉取同步实时倍率）">📋 deepseek-v4.1-flash <span class="model-tag info" data-price-tag>分时峰谷</span></button>
+          </div>
+
+          <div id="models-pricing-notice" class="models-pricing-notice"></div>
+
+          <div class="models-toolbar">
+            <input id="models-search" type="text" placeholder="搜索模型 ID / 名称 / 厂商（如 deepseek, minimax, glm, qwen, claude）..." />
+            <select id="models-filter-vendor">
+              <option value="all">全部厂商</option>
+            </select>
+            <select id="models-filter-tier">
+              <option value="all">全部计价</option>
+              <option value="free">免费 / 1× 常规</option>
+              <option value="scheduled">分时峰谷</option>
+              <option value="surcharge">高倍率加成</option>
+            </select>
+            <span class="field-hint" id="models-meta">点击上方按钮拉取实时上游模型列表、上下文窗口与算力单价。</span>
+          </div>
+
+          <div id="models-list" class="models-grid">尚未拉取模型列表；点击右上角「拉取 /v1/models」即可查询实时模型与定价。</div>
+        </div>
+
         <div class="card">
           <div class="card-header">
             <h2>多客户端一键接入配置</h2>
@@ -142,52 +318,60 @@
           </div>
           <div id="client-preset-view" class="preset-container"></div>
         </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h2>可用模型与定价列表</h2>
-            <button class="btn btn-ghost btn-xs" id="btn-load-models">拉取 /v1/models</button>
-          </div>
-          <div id="models-list" class="models-grid">点击「拉取 /v1/models」查看实时模型目录与上下文窗口。</div>
-        </div>
       </section>
 
-      <!-- Tab 3: Config -->
+      <!-- Tab 4: Gateway, Security & VPN Settings -->
       <section class="tab-panel" id="tab-config">
         <form id="config-form" class="config-form">
           <div class="grid-2">
             <div class="card">
-              <div class="card-header"><h2>智小航上游与 API Key 号池</h2></div>
+              <div class="card-header"><h2>服务、限流与 WAF 防护</h2></div>
               <label class="field">
-                <span>上游 Base URL</span>
+                <span>智小航上游 Base URL</span>
                 <input type="text" id="cfg-base-url" placeholder="https://token.nuaa.edu.cn/v1" />
               </label>
-              <label class="field">
-                <span>API Keys（每行一个，支持号池轮询；留空表示保持已存密钥不变）</span>
-                <textarea id="cfg-api-keys" rows="4" placeholder="sk-..."></textarea>
-              </label>
-              <div class="field-hint" id="cfg-keys-hint"></div>
               <div class="grid-2 compact">
                 <label class="field">
-                  <span>主网关端口</span>
+                  <span>本地网关基准端口</span>
                   <input type="number" id="cfg-gateway-port" min="1024" max="65535" value="41900" />
                 </label>
                 <label class="field">
-                  <span>监听模式</span>
-                  <select id="cfg-listen-mode">
-                    <option value="single">单端口（统一入口）</option>
-                    <option value="multi">多端口分槽（OpenAI / Claude / DSH）</option>
-                  </select>
+                  <span>单 Key 限流（每分钟 RPM）</span>
+                  <input type="number" id="cfg-rpm" min="1" max="10000" value="28" />
                 </label>
               </div>
-              <label class="check-row">
-                <input type="checkbox" id="cfg-direct-first" checked />
-                <span>优先直连（校内环境直连，校外或直连失败自动走统一 Rust VPN 隧道）</span>
+              <label class="field">
+                <span>出站防拦截脱敏词表（逗号分隔，自动绕过校园网 WAF 拦截）</span>
+                <input type="text" id="cfg-outbound-keywords" placeholder="phpmyadmin, adminer" />
               </label>
+              <label class="field">
+                <span>本地超长输入保护上限（Token 下界估算，填 0 关闭）</span>
+                <input type="number" id="cfg-max-input-tokens" min="0" max="10000000" placeholder="1048576" />
+              </label>
+              <label class="switch-card" for="cfg-waf-autolearn">
+                <span class="switch-card-text">
+                  <span class="switch-card-title">校内 WAF 自动识别与 0-Token 轻量自学习</span>
+                  <span class="field-hint" id="cfg-waf-summary">已自动学习 0 条规则</span>
+                </span>
+                <input type="checkbox" id="cfg-waf-autolearn" checked />
+              </label>
+              <div class="btn-row">
+                <button type="button" class="btn btn-ghost btn-xs" id="btn-cfg-waf-clear">清空已学 WAF 规则</button>
+              </div>
             </div>
 
             <div class="card">
               <div class="card-header"><h2>南航校园 VPN 凭据与分流</h2></div>
+              <div class="grid-2 compact">
+                <label class="check-row">
+                  <input type="checkbox" id="cfg-tunnel-enabled" checked />
+                  <span>启用统一校园 VPN 隧道</span>
+                </label>
+                <label class="check-row">
+                  <input type="checkbox" id="cfg-direct-first" checked />
+                  <span>直连优先（校外自动切 VPN）</span>
+                </label>
+              </div>
               <div class="grid-2 compact">
                 <label class="field">
                   <span>VPN 服务器</span>
@@ -200,14 +384,15 @@
               </div>
               <div class="grid-2 compact">
                 <label class="field">
-                  <span>学号 / 工号</span>
+                  <span>学号 / 工号（仅本地登录 VPN）</span>
                   <input type="text" id="cfg-vpn-username" placeholder="校园统一身份认证账号" />
                 </label>
                 <label class="field">
-                  <span>密码（留空保持不变）</span>
+                  <span>统一身份认证密码（留空不改）</span>
                   <input type="password" id="cfg-vpn-password" placeholder="••••••••" />
                 </label>
               </div>
+              <div class="field-hint" id="cfg-password-hint"></div>
               <div class="grid-2 compact">
                 <label class="field">
                   <span>本地 HTTP 代理</span>
@@ -218,28 +403,51 @@
                   <input type="text" id="cfg-vpn-socks" placeholder="127.0.0.1:11080" />
                 </label>
               </div>
+              <div class="grid-2 compact">
+                <label class="field">
+                  <span>闲置自动关闭（分钟）</span>
+                  <input type="number" id="cfg-idle-minutes" min="1" max="1440" value="20" />
+                </label>
+                <label class="field">
+                  <span>隧道启动超时（秒）</span>
+                  <input type="number" id="cfg-start-seconds" min="3" max="180" value="25" />
+                </label>
+              </div>
               <label class="field">
                 <span>额外 PAC 校园域名（每行或逗号分隔）</span>
-                <textarea id="cfg-extra-domains" rows="2" placeholder="example.nuaa.edu.cn"></textarea>
+                <textarea id="cfg-extra-domains" rows="2" placeholder="nuaa.edu.cn"></textarea>
               </label>
             </div>
           </div>
 
           <div class="form-actions">
-            <button type="submit" class="btn btn-primary">保存配置并同步到 Rust VPN 与 AI 网关</button>
+            <button type="submit" class="btn btn-primary">保存网关与 VPN 配置并同步生效</button>
             <button type="button" class="btn btn-ghost" id="btn-reload-config">重新加载</button>
             <span class="field-hint" id="cfg-file-path"></span>
           </div>
         </form>
       </section>
 
-      <!-- Tab 4: Logs & Diagnostics -->
+      <!-- Tab 5: Diagnostics, Recent Requests & Live Logs -->
       <section class="tab-panel" id="tab-logs">
         <div class="card">
           <div class="card-header">
-            <h2>运行态发现与引擎校验</h2>
-            <button class="btn btn-ghost btn-xs" id="btn-refresh-engine">检查 zju-connect 引擎</button>
+            <h2>实时守护指标与网络诊断</h2>
+            <div class="btn-row">
+              <button class="btn btn-secondary btn-xs" id="btn-diag-probe">执行全链路探测</button>
+              <button class="btn btn-ghost btn-xs" id="btn-refresh-engine">检查 zju-connect 引擎</button>
+              <button class="btn btn-ghost btn-xs" id="btn-install-engine">安装/修复引擎</button>
+            </div>
           </div>
+          <div id="tun-warning-box" class="callout warn hidden"></div>
+          <div class="grid-4">
+            <div class="metric-box"><div class="mk">转发请求</div><div class="mv" id="m-requests">0</div></div>
+            <div class="metric-box"><div class="mk">号池切号 / RPM分流</div><div class="mv" id="m-pool-ops">0 / 0</div></div>
+            <div class="metric-box"><div class="mk">429重试 / 空流重试</div><div class="mv" id="m-retries">0 / 0</div></div>
+            <div class="metric-box"><div class="mk">协议桥接 / WAF自愈</div><div class="mv" id="m-guard-ops">0 / 0</div></div>
+          </div>
+          <div id="diag-bridge-line" class="callout hidden"></div>
+          <div class="field-hint" id="diag-nic-line">--</div>
           <div class="kv-grid">
             <div><span class="k">数据目录</span><span class="v mono" id="diag-data-dir">--</span></div>
             <div><span class="k">发现文件 (Discovery)</span><span class="v mono" id="diag-discovery">--</span></div>
@@ -247,6 +455,16 @@
             <div><span class="k">zju-connect SHA-256 校验</span><span class="v" id="diag-engine">--</span></div>
           </div>
           <pre class="code-box hidden" id="probe-output"></pre>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>最近转发请求实时观测</h2>
+            <span class="field-hint">显示选路、HTTP 状态码、耗时、切号、桥接与首字延迟标签</span>
+          </div>
+          <div id="recent-req-list" class="req-list">
+            <div class="req-row"><span class="field-hint">暂无转发请求</span></div>
+          </div>
         </div>
 
         <div class="grid-2">
@@ -263,6 +481,7 @@
     </main>
   </div>
 
+  <script src="./ui-helpers.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

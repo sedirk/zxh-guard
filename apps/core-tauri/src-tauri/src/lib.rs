@@ -7,8 +7,9 @@ pub mod sysproxy;
 pub mod vpn;
 
 use crate::runtime_state::{
-    clear_runtime_discovery_if_owned, migrate_legacy_plugin_config_if_needed, resolve_data_dir,
-    resolve_discovery_path, write_runtime_discovery, CoreRuntimeDiscovery, MigrationReport,
+    clear_runtime_discovery_if_owned, migrate_legacy_plugin_config_if_needed,
+    read_runtime_discovery, resolve_data_dir, resolve_discovery_path, write_runtime_discovery,
+    CoreRuntimeDiscovery, MigrationReport,
 };
 use crate::sidecar::{NodeSidecarManager, SidecarStatus};
 use crate::sysproxy::ProxyMode;
@@ -122,14 +123,111 @@ pub fn resolve_app_root() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-fn show_and_focus_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+#[cfg(windows)]
+fn force_foreground_hwnd(hwnd_raw: *mut core::ffi::c_void) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId,
+        IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow, ASFW_ANY, HWND_NOTOPMOST,
+        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
+    };
+
+    let hwnd = hwnd_raw as HWND;
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.is_null() {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        } else {
+            0
+        };
+        let cur_tid = GetCurrentThreadId();
+        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(fg_tid, cur_tid, 1) != 0;
+
+        // Pulse TOPMOST -> NOTOPMOST so Windows reliably raises the window above
+        // another active foreground process (e.g. PI-Desktop) even under foreground lock.
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+
+        if attached {
+            AttachThreadInput(fg_tid, cur_tid, 0);
+        }
     }
 }
 
+fn show_and_focus_main_window(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.unminimize();
+            #[cfg(windows)]
+            {
+                if let Ok(hwnd) = window.hwnd() {
+                    force_foreground_hwnd(hwnd.0 as *mut core::ffi::c_void);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = window.set_always_on_top(true);
+                let _ = window.set_always_on_top(false);
+            }
+            let _ = window.set_focus();
+        }
+    });
+}
+
+fn try_wake_existing_instance() -> bool {
+    let Some(existing) = read_runtime_discovery() else {
+        return false;
+    };
+    if existing.pid == std::process::id() || existing.rust_control_url.trim().is_empty() {
+        return false;
+    }
+    let base = existing.rust_control_url.trim_end_matches('/').to_string();
+    let health_url = format!("{}/internal/health", base);
+    let show_url = format!("{}/internal/window/show", base);
+
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(_) => return false,
+    };
+
+    rt.block_on(async move {
+        let client = match reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_millis(900))
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return false,
+        };
+        let Ok(resp) = client.get(&health_url).send().await else {
+            return false;
+        };
+        if !resp.status().is_success() {
+            return false;
+        }
+        let _ = client.post(&show_url).body("{}").send().await;
+        true
+    })
+}
 fn build_discovery_record(
     state: &CoreAppState,
     control_base_url: String,
@@ -398,6 +496,9 @@ fn setup_system_tray(app: &AppHandle, state: Arc<CoreAppState>) -> tauri::Result
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if try_wake_existing_instance() {
+        return;
+    }
     let app_root = resolve_app_root();
     let data_dir = resolve_data_dir();
     let crash_dir = data_dir.clone();
